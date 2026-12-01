@@ -15,7 +15,7 @@ use gamp_ui::main_window::{self, Control, PlayState};
 use gamp_ui::menu::{self, Item};
 use gamp_ui::playlist_window::{self as plw, Menu as PlMenu, Mini};
 use gamp_ui::vis::VisMode;
-use gamp_ui::{eq_window, playlist_window};
+use gamp_ui::{beat_window, eq_window, playlist_window};
 use winit::dpi::LogicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -44,6 +44,8 @@ pub enum Kind {
     Jump,
     /// File Info.
     Info,
+    /// The beat visualization, docked under the main window.
+    Beat,
     /// A pop-up menu; the number is its depth (sub-menus are deeper).
     Menu(usize),
 }
@@ -100,6 +102,9 @@ pub struct App {
     pub main: main_window::View,
     pub eq: eq_window::View,
     pub pl: plw::View,
+    pub beat: beat_window::View,
+    /// When the beat visualization last stepped (it steps every 10 ms).
+    pub(crate) beat_at: Instant,
     pub wins: HashMap<Kind, Win>,
     pub(crate) menus: Vec<MenuLevel>,
     /// How big Gamp is drawn: 1.0 (Winamp's own size) to 3.0.
@@ -227,8 +232,12 @@ impl App {
         let eq = eq_window::View { on: true, ..Default::default() };
         let pl = plw::View { width: plw::MIN_WIDTH, height: plw::MIN_HEIGHT + 29 * 2, running: "0:00/0:00".into(), ..Default::default() };
         let mut wins = HashMap::new();
-        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
+        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Beat] {
             wins.insert(k, Win::headless());
+        }
+        // The beat visualization is off until asked for.
+        if let Some(w) = wins.get_mut(&Kind::Beat) {
+            w.show(false);
         }
         Ok(App {
             skin: Skin::default_skin(),
@@ -238,6 +247,8 @@ impl App {
             main,
             eq,
             pl,
+            beat: beat_window::View::default(),
+            beat_at: Instant::now(),
             wins,
             menus: Vec::new(),
             size: 1.0,
@@ -315,6 +326,7 @@ impl App {
             Kind::Vis => (self.drop.width, self.drop.height),
             Kind::Jump => (gamp_ui::jump_window::WIDTH, gamp_ui::jump_window::HEIGHT),
             Kind::Info => (gamp_ui::info_window::WIDTH, gamp_ui::info_window::height(&self.info.view)),
+            Kind::Beat => (beat_window::WIDTH, beat_window::HEIGHT),
             Kind::Menu(i) => self.menus.get(i).map(|m| menu::size(&m.items)).unwrap_or((1, 1)),
         };
         LogicalSize::new((w as f64 * z).round() as u32, (h as f64 * z).round() as u32)
@@ -357,6 +369,10 @@ impl App {
         let mut w = Win::open(Some(el), "Gamp File Info", self.logical_size(Kind::Info), (x + (30.0 * scale) as i32, y + (50.0 * scale) as i32), false);
         w.show(false);
         self.wins.insert(Kind::Info, w);
+        // The beat visualization docks under the main window when you ask for it.
+        let mut w = Win::open(Some(el), "Gamp Beat Visualization", self.logical_size(Kind::Beat), (x, y + (main_window::HEIGHT as f64 * scale * self.zoom()) as i32), false);
+        w.show(false);
+        self.wins.insert(Kind::Beat, w);
         if let Some(s) = self.session.take() {
             self.place_windows(&s);
         }
@@ -445,6 +461,12 @@ impl App {
                 }
             }
             Kind::Vis => self.drop_redraw(),
+            Kind::Beat => {
+                if let Some(w) = self.wins.get_mut(&k) {
+                    beat_window::draw(&mut w.frame, skin, &self.beat);
+                    w.present();
+                }
+            }
             Kind::Jump => self.jump_redraw(),
             Kind::Info => self.info_redraw(),
             Kind::Menu(i) => {
@@ -488,7 +510,7 @@ impl App {
                 self.main.playlist_open = !self.main.playlist_open;
                 self.main.playlist_open
             }
-            Kind::Library | Kind::Vis => !self.wins.get(&k).is_some_and(|w| w.visible),
+            Kind::Library | Kind::Vis | Kind::Beat => !self.wins.get(&k).is_some_and(|w| w.visible),
             Kind::Jump => return self.jump_toggle(),
             Kind::Info => return if self.info.open { self.info_hide() } else { self.info_show_selected() },
             _ => return,
@@ -499,16 +521,17 @@ impl App {
         }
         match (on, before) {
             (true, _) => self.attach(k),
-            // Closing the equalizer or playlist pulls what was docked under it up.
-            (false, Some(r)) if matches!(k, Kind::Eq | Kind::Playlist) => self.shift_below(k, r, -r.h),
+            // Closing the equalizer, playlist or beat panel pulls what was docked under it up.
+            (false, Some(r)) if matches!(k, Kind::Eq | Kind::Playlist | Kind::Beat) => self.shift_below(k, r, -r.h),
             _ => {}
         }
         self.mark(Kind::Main);
     }
 
     /// A window that opens away from the others docks to the main window's
-    /// group: the equalizer right under the main window, the playlist at the
-    /// bottom of the stack, the library and G-Drop to the right of it.
+    /// group: the beat panel right under the main window, the equalizer
+    /// under that, the playlist at the bottom of the stack, the library and
+    /// G-Drop to the right of it.
     fn attach(&mut self, k: Kind) {
         let Some(me) = self.rect(k) else { return };
         let kinds: Vec<Kind> = Self::DOCKABLE.iter().copied().filter(|o| *o != k && self.rect(*o).is_some()).collect();
@@ -521,10 +544,16 @@ impl App {
         if group.iter().any(|r| layout::touching(&me, r)) && !rects.iter().any(over) {
             return;
         }
+        // The beat panel, when it sits under the main window, comes first.
+        let top = self.rect(Kind::Beat).filter(|b| k != Kind::Beat && b.x == m.x && b.y == m.bottom()).unwrap_or(m);
         let (x, y) = match k {
-            Kind::Eq => {
+            Kind::Beat => {
                 self.shift_below(k, Rect { y: m.bottom(), h: 0, ..m }, me.h);
                 (m.x, m.bottom())
+            }
+            Kind::Eq => {
+                self.shift_below(k, Rect { y: top.bottom(), h: 0, ..m }, me.h);
+                (m.x, top.bottom())
             }
             Kind::Playlist => (m.x, group.iter().filter(|r| (r.x - m.x).abs() <= 1).map(Rect::bottom).max().unwrap_or(m.bottom())),
             Kind::Library | Kind::Vis => (layout::beside(&group, me.w, self.screen()), m.y),
@@ -540,7 +569,7 @@ impl App {
     /// under it, the library and G-Drop beside them, all in front.
     pub(crate) fn gather(&mut self) {
         let Some(m) = self.rect(Kind::Main) else { return };
-        let stack: Vec<Kind> = [Kind::Eq, Kind::Playlist].into_iter().filter(|k| self.rect(*k).is_some()).collect();
+        let stack: Vec<Kind> = [Kind::Beat, Kind::Eq, Kind::Playlist].into_iter().filter(|k| self.rect(*k).is_some()).collect();
         let side: Vec<Kind> = [Kind::Library, Kind::Vis].into_iter().filter(|k| self.rect(*k).is_some()).collect();
         let height = m.h + stack.iter().filter_map(|k| self.rect(*k)).map(|r| r.h).sum::<i32>();
         let screens = self.screens();
@@ -615,7 +644,7 @@ impl App {
             return;
         }
         self.docked.2 = None;
-        let kinds: Vec<Kind> = [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis].into_iter().filter(|k| self.rect(*k).is_some()).collect();
+        let kinds: Vec<Kind> = [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Beat].into_iter().filter(|k| self.rect(*k).is_some()).collect();
         let rects: Vec<Rect> = kinds.iter().filter_map(|k| self.rect(*k)).collect();
         self.docked.1 = layout::docked_group(&rects, 0).into_iter().skip(1).map(|i| (kinds[i], rects[i].x - m.x, rects[i].y - m.y)).collect();
     }
@@ -625,7 +654,7 @@ impl App {
     pub(crate) fn window_lost(&self) -> bool {
         let screens = self.screens();
         !screens.is_empty()
-            && [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis].into_iter().filter_map(|k| self.rect(k)).any(|r| {
+            && [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Beat].into_iter().filter_map(|k| self.rect(k)).any(|r| {
                 // Its title bar must show enough to grab.
                 !screens.iter().any(|s| r.x < s.right() - 40 && r.right() > s.x + 40 && r.y >= s.y - 10 && r.y < s.bottom() - 20)
             })
@@ -652,7 +681,7 @@ impl App {
     /// Only windows docked into the same stack as `from` (`k`'s place
     /// before the change) move; one parked elsewhere stays put.
     fn shift_below(&mut self, k: Kind, from: Rect, dy: i32) {
-        let stack: Vec<(Kind, Rect)> = [Kind::Main, Kind::Eq, Kind::Playlist].into_iter().filter(|o| *o != k).filter_map(|o| Some((o, self.rect(o)?))).collect();
+        let stack: Vec<(Kind, Rect)> = [Kind::Main, Kind::Beat, Kind::Eq, Kind::Playlist].into_iter().filter(|o| *o != k).filter_map(|o| Some((o, self.rect(o)?))).collect();
         let mut rects: Vec<Rect> = stack.iter().map(|s| s.1).collect();
         rects.push(from);
         let start = if k == Kind::Main { rects.len() - 1 } else { stack.iter().position(|s| s.0 == Kind::Main).unwrap_or(rects.len() - 1) };
@@ -703,13 +732,13 @@ impl App {
         self.size = size.clamp(1.0, 3.0);
         self.close_menus();
         let top = self.win(Kind::Main).map(|w| w.pos);
-        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Jump, Kind::Info] {
+        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Jump, Kind::Info, Kind::Beat] {
             self.resize_window(k);
         }
         // Keep the stack docked under the main window.
         if let (Some((x, y)), Some(scale)) = (top, self.win(Kind::Main).map(Win::scale)) {
             let mut next = y + (self.logical_size(Kind::Main).height as f64 * scale) as i32;
-            for k in [Kind::Eq, Kind::Playlist] {
+            for k in [Kind::Beat, Kind::Eq, Kind::Playlist] {
                 if self.win(k).is_some_and(|w| w.visible) {
                     if let Some(w) = self.wins.get_mut(&k) {
                         w.move_to(x, next);
@@ -1363,6 +1392,7 @@ impl App {
                 b.config();
             }
         }
+        self.beat_tick();
         let now = Instant::now();
         if self.main.state == PlayState::Playing && self.main.vis_mode != VisMode::Off {
             self.player.waveform(&mut self.wave);
@@ -1424,7 +1454,7 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some()
+        self.stirred.elapsed() < Duration::from_secs(10) || self.pending_refresh.is_some() || self.pending_scan.is_some() || self.main.state != PlayState::Stopped || self.main.analyzer.peaks.iter().any(|p| *p > 0.0) || self.main.message.as_ref().unwrap_or(&self.main.title).chars().count() * 5 > 154 || self.drag.is_some() || self.beat.left > 0 || self.beat.right > 0
     }
 
     // ---- pointer --------------------------------------------------------
@@ -1463,7 +1493,7 @@ impl App {
     }
 
     /// Every window that docks and snaps to the others.
-    pub(crate) const DOCKABLE: [Kind; 7] = [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Jump, Kind::Info];
+    pub(crate) const DOCKABLE: [Kind; 8] = [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Jump, Kind::Info, Kind::Beat];
 
     /// Starts moving a window (and, for the main window, everything docked
     /// to it).
@@ -1523,6 +1553,7 @@ impl App {
             Kind::Vis => self.drop_press(x, y),
             Kind::Jump => self.jump_press(x, y),
             Kind::Info => self.info_press(x, y),
+            Kind::Beat => self.beat_press(x, y),
             Kind::Menu(_) => {}
         }
     }
@@ -1539,6 +1570,7 @@ impl App {
             Kind::Vis => self.drop_release(),
             Kind::Jump => self.jump_release(),
             Kind::Info => self.info_release(),
+            Kind::Beat => self.beat_release(),
             Kind::Menu(i) => self.menu_release(i, el),
         }
     }
@@ -1650,6 +1682,50 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    // ---- beat visualization -----------------------------------------------
+
+    /// The beat meters step every 10 ms; the app's clock is slower, so
+    /// each tick takes the steps it missed.
+    fn beat_tick(&mut self) {
+        let now = Instant::now();
+        let step = Duration::from_millis(beat_window::STEP_MS);
+        let steps = (now.duration_since(self.beat_at).as_millis() / step.as_millis()) as u32;
+        if steps == 0 {
+            return;
+        }
+        self.beat_at = if steps > 100 { now } else { self.beat_at + step * steps };
+        if !self.wins.get(&Kind::Beat).is_some_and(|w| w.visible) {
+            return;
+        }
+        // The levels are read (and start over) every tick, so they're fresh.
+        let vu = self.player.vu();
+        let vu = if self.main.state == PlayState::Playing { vu } else { (0, 0) };
+        if self.beat.step(vu, steps) {
+            self.mark(Kind::Beat);
+        }
+    }
+
+    fn beat_press(&mut self, x: i32, y: i32) {
+        let Some(h) = beat_window::hit(x, y) else { return };
+        if h == beat_window::Hot::TitleBar {
+            self.start_drag(Kind::Beat);
+            return;
+        }
+        self.beat.pressed = Some(h);
+        self.mark(Kind::Beat);
+    }
+
+    fn beat_release(&mut self) {
+        let Some(h) = self.beat.pressed.take() else { return };
+        self.mark(Kind::Beat);
+        let (x, y) = self.win(Kind::Beat).map(|w| w.cursor).unwrap_or_default();
+        if beat_window::hit(x, y) != Some(h) {
+            return;
+        }
+        let m = self.modifiers;
+        self.beat.click(h, m.control_key() || m.super_key(), m.alt_key(), m.shift_key());
     }
 
     // ---- equalizer --------------------------------------------------------
@@ -2187,6 +2263,7 @@ impl App {
             Item::action("win:playlist", "Playlist editor").checked(self.main.playlist_open).shortcut("Alt+E"),
             Item::action("win:eq", "Equalizer").checked(self.main.eq_open).shortcut("Alt+G"),
             Item::action("win:vis", "G-Drop visualizer").checked(self.drop_visible()).shortcut("Alt+K"),
+            Item::action("win:beat", "Beat visualization").checked(self.wins.get(&Kind::Beat).is_some_and(|w| w.visible)).shortcut("Alt+B"),
             Item::action("win:library", "Media Library").checked(self.wins.get(&Kind::Library).is_some_and(|w| w.visible)).shortcut("Alt+L"),
             Item::action("win:gather", "Gather windows").shortcut("Alt+W"),
             Item::Separator,
@@ -2417,6 +2494,7 @@ impl App {
             "win:eq" => self.toggle_window(Kind::Eq),
             "win:library" => self.toggle_window(Kind::Library),
             "win:vis" => self.toggle_window(Kind::Vis),
+            "win:beat" => self.toggle_window(Kind::Beat),
             "win:main" | "win:gather" => self.gather(),
             "jump" => self.jump_toggle(),
             "info" => self.info_show_selected(),
@@ -2568,6 +2646,7 @@ impl App {
                 "k" if alt || (ctrl && self.modifiers.shift_key()) => self.toggle_window(Kind::Vis),
                 "e" if alt => self.toggle_window(Kind::Playlist),
                 "g" if alt => self.toggle_window(Kind::Eq),
+                "b" if alt => self.toggle_window(Kind::Beat),
                 "a" if ctrl && k == Kind::Playlist => self.pl.selected = (0..self.playlist.entries.len()).collect(),
                 "a" if ctrl => self.toggle_on_top(),
                 "d" if ctrl => self.toggle_double(),
@@ -2634,6 +2713,7 @@ impl App {
                 self.jump.view.search.focused = focused;
             }
             Kind::Info => self.info.view.focused = focused,
+            Kind::Beat => self.beat.focused = focused,
             Kind::Menu(_) => {
                 // (Linux says a new menu lost the focus it never had.)
                 if !focused && !MENUS_UNFOCUSED {
@@ -3649,5 +3729,81 @@ mod tests {
         app.main.message = None;
         app.tick();
         assert_eq!(app.main.scroll, 40, "the title picks up where it was");
+    }
+
+    #[test]
+    fn the_beat_panel_docks_under_the_main_window_and_its_dot_brings_llamas() {
+        let data = std::env::temp_dir().join(format!("gamp-beat-{}", std::process::id()));
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = data.clone();
+        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Beat] {
+            app.redraw(k);
+        }
+        let r = |app: &App, k| app.rect(k).unwrap();
+        let checked = |app: &App| {
+            fn find(items: &[Item]) -> Option<bool> {
+                items.iter().find_map(|i| match i {
+                    Item::Action { id, checked, .. } if id == "win:beat" => Some(*checked),
+                    Item::Submenu { items, .. } => find(items),
+                    _ => None,
+                })
+            }
+            find(&app.main_menu()).unwrap()
+        };
+        // Off at first, and in the main menu to turn on.
+        assert!(app.rect(Kind::Beat).is_none());
+        assert!(!checked(&app));
+        let (m, eq) = (r(&app, Kind::Main), r(&app, Kind::Eq).h);
+        app.wins.get_mut(&Kind::Eq).unwrap().move_to(m.x, m.bottom());
+        app.wins.get_mut(&Kind::Playlist).unwrap().move_to(m.x, m.bottom() + eq);
+        app.menu_action("win:beat", None);
+        assert!(checked(&app));
+        // It slots in under the main window and pushes the stack down.
+        let beat = r(&app, Kind::Beat);
+        assert_eq!((beat.x, beat.y, beat.w), (m.x, m.bottom(), m.w));
+        assert_eq!(r(&app, Kind::Eq).y, beat.bottom());
+        assert_eq!(r(&app, Kind::Playlist).y, beat.bottom() + eq);
+        // The equalizer, closed and opened again, goes back under it.
+        app.toggle_window(Kind::Eq);
+        assert_eq!(r(&app, Kind::Playlist).y, beat.bottom());
+        app.toggle_window(Kind::Eq);
+        assert_eq!(r(&app, Kind::Eq).y, beat.bottom());
+        assert_eq!(r(&app, Kind::Playlist).y, beat.bottom() + eq);
+        // A plain click on the panel turns it off; again, on.
+        click(&mut app, Kind::Beat, 100, 30);
+        assert!(app.beat.off);
+        click(&mut app, Kind::Beat, 100, 30);
+        assert!(!app.beat.off);
+        // The dot: with Ctrl+Alt+Shift, llamas; plainly clicked, off.
+        let dot = beat_window::DOT;
+        app.modifiers = ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SHIFT;
+        click(&mut app, Kind::Beat, dot.0, dot.1);
+        assert!(!app.beat.off && app.beat.llama);
+        app.modifiers = ModifiersState::empty();
+        click(&mut app, Kind::Beat, dot.0, dot.1);
+        assert!(app.beat.off && app.beat.llama);
+        click(&mut app, Kind::Beat, 100, 30);
+        assert!(!app.beat.off && app.beat.llama);
+        // Dragging it anywhere else moves it.
+        click(&mut app, Kind::Beat, 5, 5);
+        assert!(!app.beat.off);
+        // Kept for next time.
+        app.save_session();
+        let mut again = App::new(OutputKind::Null, None).unwrap();
+        again.data_dir = data.clone();
+        again.load_session().unwrap();
+        assert!(again.beat.llama && !again.beat.off);
+        // Alt+B hides it, and the stack closes up.
+        app.modifiers = ModifiersState::ALT;
+        app.key(Kind::Main, &Key::Character("b".into()), Some("b"));
+        app.modifiers = ModifiersState::empty();
+        assert!(app.rect(Kind::Beat).is_none());
+        assert_eq!(r(&app, Kind::Eq).y, m.bottom());
+        // So does the menu.
+        app.toggle_window(Kind::Beat);
+        assert!(app.rect(Kind::Beat).is_some());
+        app.menu_action("win:beat", None);
+        assert!(app.rect(Kind::Beat).is_none());
+        let _ = std::fs::remove_dir_all(data);
     }
 }

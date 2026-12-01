@@ -1,6 +1,7 @@
 //! Coming back as you left it: windows (where, which are open, sizes),
 //! double size, always on top, equalizer, volume, balance, shuffle,
-//! repeat, the playlist and its current song, the skin, G-Drop's preset.
+//! repeat, the playlist and its current song, the skin, G-Drop's preset,
+//! the beat visualization (on or off, bars or llamas).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -54,6 +55,10 @@ pub struct Session {
     pub searches: HashMap<String, Vec<String>>,
     /// The language picked in Options › Language (none: the system's).
     pub lang: Option<String>,
+    /// The beat visualization turned off (clicked) in its window.
+    pub beat_off: bool,
+    /// Llamas instead of bars in the beat visualization.
+    pub beat_llama: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -76,6 +81,7 @@ fn name(k: Kind) -> &'static str {
         Kind::Vis => "gdrop",
         Kind::Jump => "jump",
         Kind::Info => "info",
+        Kind::Beat => "beat",
         Kind::Menu(_) => "menu",
     }
 }
@@ -85,7 +91,7 @@ const FILE: &str = "session.json";
 impl App {
     pub fn save_session(&self) {
         let mut windows = HashMap::new();
-        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
+        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Beat] {
             if let Some(w) = self.win(k) {
                 if w.window.is_some() {
                     windows.insert(name(k).to_owned(), (w.pos.0, w.pos.1, w.visible));
@@ -140,6 +146,8 @@ impl App {
             position: self.resume_point(),
             searches: self.lib.recent.clone(),
             lang: self.lang.clone(),
+            beat_off: self.beat.off,
+            beat_llama: self.beat.llama,
         };
         if let Ok(json) = serde_json::to_vec_pretty(&s) {
             let path = self.data_dir.join(FILE);
@@ -195,6 +203,7 @@ impl App {
         }
         self.drop.engine.select(s.vis_preset, true);
         self.drop.engine.auto = !s.vis_hold;
+        (self.beat.off, self.beat.llama) = (s.beat_off, s.beat_llama);
         if let Some(p) = s.skin.clone().filter(|p| p.exists()) {
             self.load_skin(Some(p));
         }
@@ -237,7 +246,7 @@ impl App {
 
     /// Puts the windows where they were (if that's still on a screen).
     pub fn place_windows(&mut self, s: &Session) {
-        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
+        for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Beat] {
             let Some(&(mut x, mut y, visible)) = s.windows.get(name(k)) else { continue };
             let monitors: Vec<_> = self.win(k).and_then(|w| w.window.as_ref()).map(|w| w.available_monitors().collect()).unwrap_or_default();
             if !s.units && cfg!(target_os = "macos") {

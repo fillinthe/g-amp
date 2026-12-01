@@ -68,7 +68,7 @@ impl ApplicationHandler<UserEvent> for Shell {
             // the windows just come forward.
             UserEvent::Reopen if self.app.window_lost() => self.app.gather(),
             UserEvent::Reopen => {
-                for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis] {
+                for k in [Kind::Main, Kind::Eq, Kind::Playlist, Kind::Library, Kind::Vis, Kind::Beat] {
                     if let Some(w) = self.app.win(k).filter(|w| w.visible).and_then(|w| w.window.as_ref()) {
                         win::order_front(w, self.app.on_top);
                     }

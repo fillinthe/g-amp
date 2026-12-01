@@ -2,6 +2,14 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+A beat visualization, llamas included.
+
+- **Beat visualization:** right-click › Beat visualization (or Alt+B) opens a small panel under the main window with two level meters, left and right, that light up from the middle out with the music. It takes its colours from your skin. Click it to turn it off and on.
+- **The llamas:** hold Ctrl+Alt+Shift and click the little dot between the meters. Two llamas nod along, one for each side; louder music throws their heads back.
+- Gamp remembers whether it's open, on or off, and meters or llamas.
+
 ## 0.3.30 (2026-11-22)
 
 - **Anonymous usage stats, your choice.** To see what to improve, Gamp can send a few anonymous facts when it starts: its version, your system and language. It never sends your music, files, accounts or addresses, and no IP addresses are kept. Gamp asks on first start, and nothing is sent until you answer.

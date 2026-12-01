@@ -20,6 +20,9 @@ pub struct Shared {
     pub frames_read: AtomicU64,
     pub underruns: AtomicU64,
     pub rate: AtomicU32,
+    /// The loudest left and right sample heard (after volume, balance and
+    /// the limiter), 0..255, since it was last read.
+    vu: [AtomicU32; 2],
 }
 
 impl Shared {
@@ -32,6 +35,7 @@ impl Shared {
             frames_read: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             rate: AtomicU32::new(48000),
+            vu: [AtomicU32::new(0), AtomicU32::new(0)],
         }
     }
     pub fn volume(&self) -> f32 {
@@ -45,6 +49,16 @@ impl Shared {
     }
     pub fn set_balance(&self, b: f32) {
         self.balance.store(b.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed)
+    }
+    /// The left and right peaks (0..255) since the last call; it starts over.
+    pub fn take_vu(&self) -> (u8, u8) {
+        let take = |a: &AtomicU32| a.swap(0, Ordering::Relaxed).min(255) as u8;
+        (take(&self.vu[0]), take(&self.vu[1]))
+    }
+    fn heard(&self, l: f32, r: f32) {
+        let level = |p: f32| (p.clamp(0.0, 1.0) * 255.0).round() as u32;
+        self.vu[0].fetch_max(level(l), Ordering::Relaxed);
+        self.vu[1].fetch_max(level(r), Ordering::Relaxed);
     }
 }
 
@@ -129,6 +143,7 @@ impl Tap {
         let (gl, gr) = (vol * (1.0 - bal.max(0.0)), vol * (1.0 + bal.min(0.0)));
         let mut played = 0u64;
         let mut starved = false;
+        let mut peak = (0f32, 0f32);
         for frame in out.chunks_mut(channels) {
             let (l, r) = match (self.ring.pop(), self.ring.pop()) {
                 (Ok(l), Ok(r)) => {
@@ -142,6 +157,7 @@ impl Tap {
             };
             let _ = self.analysis.push((l + r) * 0.5);
             let (l, r) = self.limiter.run(l * gl, r * gr);
+            peak = (peak.0.max(l.abs()), peak.1.max(r.abs()));
             if channels == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -150,6 +166,7 @@ impl Tap {
                 frame[2..].iter_mut().for_each(|o| *o = silence);
             }
         }
+        s.heard(peak.0, peak.1);
         if played > 0 {
             s.frames_read.fetch_add(played, Ordering::AcqRel);
             if starved {
@@ -273,5 +290,35 @@ mod tests {
         // Quiet music passes untouched.
         let mut lim = Limiter::new(48000);
         assert_eq!(lim.run(0.5, -0.4), (0.5, -0.4));
+    }
+
+    /// The VU levels are each side's loudest sample after the volume, read once.
+    #[test]
+    fn vu_levels_are_each_sides_peak_after_the_volume() {
+        let shared = Arc::new(Shared::new());
+        shared.paused.store(false, Ordering::Relaxed);
+        shared.set_volume(1.0);
+        let (mut tx, ring) = rtrb::RingBuffer::<f32>::new(4096);
+        let (analysis, _ana) = rtrb::RingBuffer::<f32>::new(4096);
+        let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000) };
+        for i in 0..480 {
+            let x = (i as f32 * 0.1).sin();
+            tx.push(x * 0.5).unwrap();
+            tx.push(x * -0.25).unwrap();
+        }
+        let mut out = vec![0f32; 480 * 2];
+        tap.fill(&mut out, 2);
+        let (l, r) = shared.take_vu();
+        assert!((126..=128).contains(&l), "{l}");
+        assert!((63..=64).contains(&r), "{r}");
+        assert_eq!(shared.take_vu(), (0, 0), "read once");
+        // Half the volume (the slider is squared): a quarter of the level.
+        shared.set_volume(0.5);
+        for _ in 0..480 {
+            tx.push(0.8).unwrap();
+            tx.push(0.0).unwrap();
+        }
+        tap.fill(&mut out, 2);
+        assert_eq!(shared.take_vu(), (51, 0));
     }
 }

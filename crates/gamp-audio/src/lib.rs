@@ -226,6 +226,12 @@ impl Player {
     pub fn waveform(&self, out: &mut [f32]) {
         self.analysis.lock().unwrap().latest(out)
     }
+
+    /// The left and right levels heard since the last call, 0..255: the
+    /// loudest sample after volume and balance.
+    pub fn vu(&self) -> (u8, u8) {
+        self.shared.take_vu()
+    }
 }
 
 struct Worker {
