@@ -99,7 +99,7 @@ impl App {
             size: self.size,
             on_top: self.on_top,
             donate_hidden: self.donate_hidden,
-            stats_id: self.stats_id.clone(),
+            stats_id: if crate::stats::old_gone() { String::new() } else { self.stats_id.clone() },
             stats_told: self.stats_told,
             stats_off: self.stats_off,
             volume: self.main.volume,

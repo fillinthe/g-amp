@@ -1,12 +1,15 @@
 //! Usage and problem reports, the same as the other G Workshop apps (GCarve,
 //! GBurn, GSketch) and to the same server: a count each time Gamp opens
 //! (with its version, system and language) and a short report when
-//! something goes wrong (the message without file names, paths or
-//! addresses, Gamp's version and the system). The server keeps day counts
+//! something goes wrong (only wording Gamp itself holds, never what filled
+//! it in, plus Gamp's version and the system). The server keeps day counts
 //! and problem reports (30 days), nothing that says who sent them: no
 //! account, no id, no IP address. Gamp says so on the first start;
 //! Options turns it off, and Delete my data… erases what Gamp keeps.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// G Workshop's server, as the other apps use.
@@ -14,15 +17,13 @@ const BASE: &str = "https://gcarve.app";
 /// Where Gamp 0.3.30 kept per-install stats; still erases them on request.
 const OLD: &str = "https://gampapp.com/api/stats/delete";
 
-fn post(url: &str, body: serde_json::Value) {
+fn post(url: &str, body: serde_json::Value) -> bool {
     // Tests stay offline, except the end-to-end run against the live server.
     if cfg!(test) && std::env::var_os("GAMP_E2E").is_none() {
-        return;
+        return false;
     }
     let client = reqwest::blocking::Client::builder().user_agent(concat!("Gamp/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(8)).build();
-    if let Ok(c) = client {
-        let _ = c.post(url).header("Content-Type", "application/json").body(body.to_string()).send();
-    }
+    client.ok().and_then(|c| c.post(url).header("Content-Type", "application/json").body(body.to_string()).send().ok()).is_some_and(|r| r.status().is_success())
 }
 
 fn background(url: String, body: serde_json::Value) {
@@ -39,47 +40,76 @@ pub fn opened(lang: &str) {
     background(format!("{BASE}/api/event"), serde_json::json!({ "name": "gamp-open", "detail": detail }));
 }
 
-/// Something went wrong (the English message), with names and addresses taken out.
+/// Something went wrong: reported only as wording Gamp itself holds (see
+/// `safe`), and each wording once per run, so a list of failing tracks is
+/// one report.
 pub fn problem(message: &str) {
+    static SENT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let Some(message) = safe(message) else { return };
+    if !SENT.lock().unwrap().get_or_insert_with(HashSet::new).insert(message.clone()) {
+        return;
+    }
     let body = serde_json::json!({
         "source": "app",
-        "message": format!("Gamp: {}", scrub(message)),
+        "message": format!("Gamp: {message}"),
         "where": format!("Gamp v{} {}", env!("CARGO_PKG_VERSION"), system()),
     });
     background(format!("{BASE}/api/error"), body);
 }
 
-/// Erases what Gamp 0.3.30 sent under this install's id (waits a few seconds at most).
+/// Erases what Gamp 0.3.30 sent under this install's id (waits a few
+/// seconds at most). Once it's gone, `old_gone` says so and the id is
+/// dropped from the session; until then every start tries again.
 pub fn forget_old(id: &str) {
-    if !id.is_empty() {
-        post(OLD, serde_json::json!({ "id": id }));
+    if !id.is_empty() && post(OLD, serde_json::json!({ "id": id })) {
+        OLD_GONE.store(true, Ordering::Relaxed);
     }
 }
 
-/// A message without file names, paths, addresses or accounts: any word
-/// with a `/`, `\`, `@`, a dot inside or a `:` inside becomes "…". A
-/// place in Gamp's own source (`apps/gamp/src/app.rs:12:5`) stays.
-pub fn scrub(s: &str) -> String {
-    s.split_whitespace()
-        .map(|w| {
-            let t = w.trim_end_matches(|c: char| matches!(c, '.' | ',' | ':' | ';' | ')' | '!' | '?' | '"' | '\''));
-            let t = t.trim_start_matches(['(', '"', '\'']);
-            let ours = (t.starts_with("apps/") || t.starts_with("crates/")) && t.contains(".rs");
-            if !ours && t.contains(['/', '\\', '@', '.', ':']) { "…" } else { w }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+static OLD_GONE: AtomicBool = AtomicBool::new(false);
+
+pub fn old_gone() -> bool {
+    OLD_GONE.load(Ordering::Relaxed)
+}
+
+/// What may leave the computer: nothing that came from outside Gamp's own
+/// code. A message is sent only when it is one of Gamp's fixed wordings
+/// (the keys of the translation tables, with `{}` still unfilled), and a
+/// crash only as the place in Gamp's source. Anything else (a server's
+/// reply, a file name, a title) is not sent at all.
+pub fn safe(message: &str) -> Option<String> {
+    if message.contains("CRASHED") || message.contains("panicked") {
+        let place = message.split_whitespace().map(|w| w.trim_end_matches(':').replace('\\', "/")).find(|w| {
+            (w.starts_with("apps/") || w.starts_with("crates/"))
+                && w.contains(".rs:")
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':'))
+        });
+        return Some(format!("Crashed at {}", place.as_deref().unwrap_or("an unknown place")));
+    }
+    gamp_ui::lang::table(1).contains_key(message).then(|| message.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::scrub;
+    use super::safe;
 
     #[test]
-    fn reports_carry_no_names_or_addresses() {
-        assert_eq!(scrub("CAN'T REACH http://192.168.1.5:32400/library (timed out)"), "CAN'T REACH … (timed out)");
-        assert_eq!(scrub("No such file: /Users/ann/Music/Song.mp3."), "No such file: …");
-        assert_eq!(scrub(r"denied C:\Users\bob\x and me@mail.com, nas.local:5000"), "denied … and … …");
-        assert_eq!(scrub("panicked at apps/gamp/src/app.rs:12:5: index out of range"), "panicked at apps/gamp/src/app.rs:12:5: index out of range");
+    fn reports_carry_nothing_from_outside_gamp() {
+        // Gamp's own wording goes, unfilled.
+        assert_eq!(safe("CAN'T PLAY: {}").as_deref(), Some("CAN'T PLAY: {}"));
+        // Filled in, or from a server: not sent.
+        for leak in [
+            "CAN'T PLAY: Wish You Were Here",
+            "Can't reach Home Server: timed out",
+            "No such file: /Users/ann/Music/Pink Floyd/Wish You Were Here.mp3",
+            r"denied C:\Users\bob\x and me@mail.com, nas.local:5000",
+            "CAN'T REACH http://192.168.1.5:32400/library (timed out)",
+        ] {
+            assert_eq!(safe(leak), None, "{leak}");
+        }
+        // A crash: only the place in Gamp's source, on any system.
+        assert_eq!(safe("CAN'T GO ON (CRASHED LAST TIME): panicked at apps/gamp/src/app.rs:12:5: no file /Users/ann/Song.mp3").as_deref(), Some("Crashed at apps/gamp/src/app.rs:12:5"));
+        assert_eq!(safe(r"CAN'T GO ON (CRASHED LAST TIME): panicked at apps\gamp\src\app.rs:12:5: x").as_deref(), Some("Crashed at apps/gamp/src/app.rs:12:5"));
+        assert_eq!(safe("CAN'T GO ON (CRASHED LAST TIME): panicked at /Users/ann/.cargo/registry/src/x/lib.rs:1:1: ann@mail.com").as_deref(), Some("Crashed at an unknown place"));
     }
 }

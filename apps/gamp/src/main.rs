@@ -233,6 +233,7 @@ fn main() -> anyhow::Result<()> {
     let mut app = App::new(OutputKind::Device, backend)?;
     app.proxy = Some(el.create_proxy());
     // Crashed last time: that's the error Report a problem… sends.
+    app.crashed = crashed.clone();
     app.last_error = crashed;
     app.set_lang(None);
     app.session = app.load_session();

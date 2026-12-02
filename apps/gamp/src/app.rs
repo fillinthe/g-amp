@@ -179,6 +179,8 @@ pub struct App {
     menu_opened: Instant,
     /// The last thing that went wrong, for Report a problem….
     pub(crate) last_error: Option<String>,
+    /// Last run's crash, until it's reported.
+    pub(crate) crashed: Option<String>,
     /// For dialogs to answer through (macOS opens them after the event).
     pub(crate) proxy: Option<winit::event_loop::EventLoopProxy<crate::backend::UserEvent>>,
     pub(crate) media: Option<crate::media::Media>,
@@ -286,6 +288,7 @@ impl App {
             stirred: Instant::now(),
             menu_opened: Instant::now(),
             last_error: None,
+            crashed: None,
             proxy: None,
             media: None,
             media_at: Instant::now(),
@@ -978,8 +981,9 @@ impl App {
     /// the day's count (and last time's crash) unless they're off.
     pub(crate) fn stats_start(&mut self) {
         if !self.stats_id.is_empty() {
-            // 0.3.30 kept a row per install: no longer, so it goes.
-            let id = std::mem::take(&mut self.stats_id);
+            // 0.3.30 kept a row per install: no longer, so it goes. The id
+            // stays in the session until the server has erased it.
+            let id = self.stats_id.clone();
             std::thread::spawn(move || crate::stats::forget_old(&id));
         }
         if self.stats_off {
@@ -990,10 +994,10 @@ impl App {
         }
     }
 
-    fn reports_go(&self) {
+    fn reports_go(&mut self) {
         crate::stats::opened(gamp_ui::lang::code());
-        if let Some(e) = self.last_error.as_deref().filter(|e| e.contains("CRASHED")) {
-            crate::stats::problem(e);
+        if let Some(e) = self.crashed.take() {
+            crate::stats::problem(&e);
         }
     }
 
@@ -3170,6 +3174,8 @@ mod tests {
     fn e2e_stats() {
         use crate::dialog::{Answer, Ask};
         let step = std::env::var("GAMP_E2E").unwrap();
+        // Never the real data folder: the steps save, and "forget" deletes it.
+        assert!(std::env::var_os("WINAMP_DATA").is_some(), "set WINAMP_DATA to an empty folder");
         let mut app = App::new(OutputKind::Null, None).unwrap();
         app.data_dir = data_dir();
         app.load_session();
@@ -3179,7 +3185,7 @@ mod tests {
             "share" | "dont" => app.answered(say(&Ask::Stats, step == "share")),
             "off" | "on" => app.menu_action("stats", None),
             // A problem with a path and an address in it.
-            "problem" => app.problem("End-to-end test, please ignore. /Users/x/Song.mp3 192.168.1.5"),
+            "problem" => app.say_f("CAN'T PLAY: {}", &[&"/Users/x/Song.mp3 192.168.1.5"]),
             "forget" => {
                 std::thread::sleep(Duration::from_secs(1));
                 app.answered(say(&Ask::Forget, true)); // exits
