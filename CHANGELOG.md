@@ -2,6 +2,16 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.31 (2026-12-02)
+
+Usage and problem reports, the same way as the other G Workshop apps, and nothing that identifies you.
+
+- **Usage and problem reports:** Gamp sends a count each time it starts (version, system, language) and a short report when something goes wrong. A report holds only one of Gamp's own fixed messages, or the place in Gamp's code where it crashed. Never your music, file names, song titles, accounts or addresses. No account, no number for your copy of Gamp, no IP address.
+- **Your choice:** Gamp tells you on first start. Right-click › Options › Help improve Gamp: send usage and problem reports turns them off.
+- **0.3.30's stats are erased:** the row 0.3.30 kept for your copy of Gamp is deleted when you update.
+- **Delete my data…** erases everything Gamp keeps on your computer, then closes Gamp.
+- **Dutch and Portuguese:** the delete dialog uses one word throughout.
+
 ## 0.3.30 (2026-11-22)
 
 - **Anonymous usage stats, your choice.** To see what to improve, Gamp can send a few anonymous facts when it starts: its version, your system and language. It never sends your music, files, accounts or addresses, and no IP addresses are kept. Gamp asks on first start, and nothing is sent until you answer.
