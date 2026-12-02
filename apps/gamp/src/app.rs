@@ -872,7 +872,7 @@ impl App {
             self.import_presets(&eq.clone());
             return;
         }
-        if let Some(list) = paths.iter().find(|p| p.extension().is_some_and(|e| matches!(e.to_string_lossy().to_lowercase().as_str(), "m3u" | "m3u8" | "pls"))) {
+        if let Some(list) = paths.iter().find(|p| playlist::is_list(p)) {
             let entries: Vec<Entry> = playlist::read_list(list).into_iter().map(|l| self.listed_entry(l)).collect();
             if entries.is_empty() {
                 self.main.message = Some(tm("EMPTY PLAYLIST").into());
@@ -2024,7 +2024,7 @@ impl App {
     /// Playlists saved in Gamp's folder (LIST › Save list), by name.
     fn saved_playlists(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = std::fs::read_dir(self.data_dir.join("playlists"))
-            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| ["m3u", "m3u8", "pls"].iter().any(|x| e.eq_ignore_ascii_case(x)))).collect())
+            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| playlist::is_list(p)).collect())
             .unwrap_or_default();
         out.sort_by_key(|p| p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase());
         out

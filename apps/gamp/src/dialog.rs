@@ -52,12 +52,12 @@ pub fn run(ask: Ask, data: &Path) -> Answer {
     let paths = match &ask {
         Ask::OpenFiles { .. } => FileDialog::new()
             .set_title(t("Open files"))
-            .add_filter(t("Audio and playlists"), &[playlist::AUDIO, &["m3u", "m3u8", "pls"]].concat())
+            .add_filter(t("Audio and playlists"), &[playlist::AUDIO, playlist::LISTS].concat())
             .add_filter(t("Winamp skins"), &["wsz", "zip"])
             .pick_files()
             .unwrap_or_default(),
         Ask::OpenFolder { .. } => one(FileDialog::new().set_title(t("Open a folder")).pick_folder()),
-        Ask::PlaylistFile => one(FileDialog::new().add_filter(t("Playlists"), &["m3u", "m3u8", "pls"]).pick_file()),
+        Ask::PlaylistFile => one(FileDialog::new().add_filter(t("Playlists"), playlist::LISTS).pick_file()),
         Ask::SkinFile => one(FileDialog::new().add_filter(t("Winamp skins"), &["wsz", "zip"]).pick_file()),
         Ask::PresetFile => one(FileDialog::new().add_filter(t("Winamp EQ presets"), &["eqf", "q1"]).pick_file()),
         Ask::MusicFolder => one(FileDialog::new().set_title(t("Add a music folder")).pick_folder()),

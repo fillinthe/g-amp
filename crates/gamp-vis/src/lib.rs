@@ -107,6 +107,10 @@ pub struct Params {
     pub wave_x: f32,
     pub wave_y: f32,
     pub wave_thick: bool,
+    /// Bar modes (6, 8, 9): above 0, the bars run through this much of the
+    /// colour wheel, starting at `wave_hue`, instead of using `wave`.
+    pub wave_span: f32,
+    pub wave_hue: f32,
     /// Outer border drawn each frame: size (0..0.1) and colour.
     pub border: f32,
     pub border_color: [f32; 3],
@@ -143,6 +147,8 @@ impl Default for Params {
             wave_x: 0.5,
             wave_y: 0.5,
             wave_thick: false,
+            wave_span: 0.0,
+            wave_hue: 0.0,
             border: 0.0,
             border_color: [0.0; 3],
             gamma: 1.0,
@@ -473,6 +479,13 @@ impl GDrop {
         let samp = |i: usize| wave[i * wave.len() / n].clamp(-1.0, 1.0) * p.wave_scale;
         let c = p.wave;
         let a = p.wave_alpha;
+        // Bar modes: log-spaced bands, so the bass doesn't fill half of them.
+        let m = spectrum.len().max(1);
+        let band = |b: usize, bars: usize| {
+            let (lo, hi) = ((m as f32).powf(b as f32 / bars as f32) as usize, (m as f32).powf((b + 1) as f32 / bars as f32) as usize);
+            spectrum.get(lo.min(m - 1)..hi.clamp(lo + 1, m)).unwrap_or(&[]).iter().fold(0.0f32, |a, s| a.max(*s)).sqrt() * p.wave_scale
+        };
+        let shade = |b: usize, bars: usize| if p.wave_span > 0.0 { hue(p.wave_hue + p.wave_span * b as f32 / bars as f32) } else { c };
         let pts: Vec<(f32, f32)> = match p.wave_mode {
             // A circle that breathes with the waveform.
             0 => (0..=n)
@@ -507,16 +520,42 @@ impl GDrop {
             // Spectrum bars standing on the wave line (like Winamp's analyzer).
             6 => {
                 let bars = 32usize;
-                let m = spectrum.len().max(1);
                 let bw = w / bars as f32;
                 for b in 0..bars {
-                    // Log-spaced bands, so the bass doesn't fill the left half.
-                    let (lo, hi) = ((m as f32).powf(b as f32 / bars as f32) as usize, (m as f32).powf((b + 1) as f32 / bars as f32) as usize);
-                    let v = spectrum[lo.min(m - 1)..hi.clamp(lo + 1, m)].iter().fold(0.0f32, |a, s| a.max(*s));
-                    let top = cy - (v.sqrt() * h * 0.8 * p.wave_scale).min(cy);
+                    let top = cy - (band(b, bars) * h * 0.8).min(cy);
                     let x0 = b as f32 * bw;
                     for x in x0 as i32..(x0 + bw * 0.75) as i32 {
-                        self.line(x as f32, cy, x as f32, top, c, a, false);
+                        self.line(x as f32, cy, x as f32, top, shade(b, bars), a, false);
+                    }
+                }
+                Vec::new()
+            }
+            // A ring of bars: bass at the top, the same on both sides.
+            8 => {
+                let bars = 40usize;
+                let r0 = h * 0.2;
+                let step = std::f32::consts::PI / bars as f32;
+                for b in 0..bars {
+                    let r1 = r0 + 2.0 + band(b, bars) * h * 0.28;
+                    for side in [-1.0f32, 1.0] {
+                        // Three strokes to a bar, so it has some width.
+                        for k in [0.25f32, 0.5, 0.75] {
+                            let (s, co) = (side * (b as f32 + k) * step - std::f32::consts::FRAC_PI_2).sin_cos();
+                            self.line(cx + r0 * co, cy + r0 * s, cx + r1 * co, cy + r1 * s, shade(b, bars), a, true);
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            // Bars growing both ways from the wave line.
+            9 => {
+                let bars = 48usize;
+                let bw = w / bars as f32;
+                for b in 0..bars {
+                    let v = 1.0 + band(b, bars) * h * 0.45;
+                    let x0 = b as f32 * bw;
+                    for x in x0 as i32..(x0 + bw * 0.7).ceil() as i32 {
+                        self.line(x as f32, cy - v, x as f32, cy + v, shade(b, bars), a, false);
                     }
                 }
                 Vec::new()
@@ -623,6 +662,20 @@ impl GDrop {
             }
             *o = 0xFF00_0000 | c[0] << 16 | c[1] << 8 | c[2];
         }
+    }
+}
+
+/// A colour off the wheel (0..1 goes once round).
+pub(crate) fn hue(h: f32) -> [f32; 3] {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let x = 1.0 - ((h % 2.0) - 1.0).abs();
+    match h as u32 {
+        0 => [1.0, x, 0.0],
+        1 => [x, 1.0, 0.0],
+        2 => [0.0, 1.0, x],
+        3 => [0.0, x, 1.0],
+        4 => [x, 0.0, 1.0],
+        _ => [1.0, 0.0, x],
     }
 }
 

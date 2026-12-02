@@ -1,19 +1,6 @@
 //! G-Drop's presets: original, each a small function of the music.
 
-use crate::{Features, Params, Point, Preset};
-
-fn hue(h: f32) -> [f32; 3] {
-    let h = h.rem_euclid(1.0) * 6.0;
-    let x = 1.0 - ((h % 2.0) - 1.0).abs();
-    match h as u32 {
-        0 => [1.0, x, 0.0],
-        1 => [x, 1.0, 0.0],
-        2 => [0.0, 1.0, x],
-        3 => [0.0, x, 1.0],
-        4 => [x, 0.0, 1.0],
-        _ => [1.0, 0.0, x],
-    }
-}
+use crate::{hue, Features, Params, Point, Preset};
 
 const AMBER: [f32; 3] = [1.0, 0.7, 0.12];
 const GREEN: [f32; 3] = [0.17, 0.93, 0.24];
@@ -614,6 +601,127 @@ pub static PRESETS: &[Preset] = &[
             p.wave = if f.beat { [1.0, 0.3, 0.9] } else { [0.2, 0.9, 1.0] };
             p.wave_y = 0.1;
             p.wave_scale = 0.9 + 0.2 * f.vol;
+        },
+        point: None,
+    },
+    // The clean looks: bars and rings on black, little or no smear.
+    Preset {
+        name: "Pulse Ring",
+        frame: |f, p| {
+            p.zoom = 1.0 + 0.04 * (f.bass - 0.9).max(0.0);
+            p.warp = 0.0;
+            p.decay = 0.8;
+            p.wrap = false;
+            p.wave_mode = 8;
+            p.wave_span = 1.0;
+            p.wave_hue = f.time * 0.03;
+            p.shapes[0].on = true;
+            p.shapes[0].sides = 48;
+            p.shapes[0].rad = 0.1 + 0.04 * f.bass;
+            p.shapes[0].color = hue(f.time * 0.03);
+            p.shapes[0].alpha = if f.beat { 0.3 } else { 0.08 };
+        },
+        point: None,
+    },
+    Preset {
+        name: "Neon Halo",
+        frame: |f, p| {
+            // The bars streak outward into a halo.
+            p.zoom = 1.045;
+            p.warp = 0.0;
+            p.decay = 0.92;
+            p.wrap = false;
+            p.wave_mode = 8;
+            p.wave = if f.beat { [1.0, 0.25, 0.85] } else { [0.15, 0.85, 1.0] };
+            p.wave_scale = 0.9 + 0.3 * f.vol;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Glass Ring",
+        frame: |f, p| {
+            // Trails fall into the middle and turn slowly.
+            p.zoom = 0.965;
+            p.rot = 0.012;
+            p.warp = 0.0;
+            p.decay = 0.9;
+            p.wrap = false;
+            p.tint = [0.92, 0.96, 1.0];
+            p.wave_mode = 8;
+            p.wave_span = 0.25;
+            p.wave_hue = 0.52 + 0.05 * (f.time * 0.2).sin();
+        },
+        point: None,
+    },
+    Preset {
+        name: "Sunset Ring",
+        frame: |f, p| {
+            p.zoom = 1.015;
+            p.warp = 0.0;
+            p.decay = 0.88;
+            p.wrap = false;
+            p.wave_mode = 8;
+            p.wave_span = 0.16;
+            p.wave_hue = 0.96;
+            p.wave_y = 0.5 + 0.02 * (f.bass_att - 1.0);
+        },
+        point: None,
+    },
+    Preset {
+        name: "Mirror Bars",
+        frame: |f, p| {
+            p.zoom = 1.0;
+            p.warp = 0.0;
+            p.decay = 0.78;
+            p.wrap = false;
+            p.wave_mode = 9;
+            p.wave_span = 0.8;
+            p.wave_hue = f.time * 0.02;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Midnight Bars",
+        frame: |f, p| {
+            // A soft glow spreads from the bars.
+            p.zoom = 1.02;
+            p.warp = 0.0;
+            p.decay = 0.9;
+            p.wrap = false;
+            p.wave_mode = 9;
+            p.wave_span = 0.18;
+            p.wave_hue = 0.58;
+            p.wave_alpha = if f.beat { 1.0 } else { 0.7 };
+        },
+        point: None,
+    },
+    Preset {
+        name: "Skyline",
+        frame: |_f, p| {
+            p.zoom = 1.0;
+            p.warp = 0.0;
+            p.decay = 0.75;
+            p.wrap = false;
+            p.wave_mode = 6;
+            p.wave_span = 0.3;
+            p.wave_hue = 0.45;
+            p.wave_y = 0.04;
+            p.wave_scale = 1.15;
+        },
+        point: None,
+    },
+    Preset {
+        name: "Afterglow",
+        frame: |f, p| {
+            // Bars that melt: the trails drift and stay a long while.
+            p.zoom = 1.01;
+            p.warp = 0.5;
+            p.decay = 0.965;
+            p.tint = [1.0, 0.95, 0.9];
+            p.wave_mode = 9;
+            p.wave_span = 0.2;
+            p.wave_hue = 0.9 + 0.1 * (f.time * 0.1).sin();
+            p.wave_alpha = 0.5;
         },
         point: None,
     },

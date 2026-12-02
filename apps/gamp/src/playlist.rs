@@ -83,24 +83,94 @@ pub enum Listed {
     Link { url: String, title: String, duration: Option<f64> },
 }
 
-/// What an .m3u/.m3u8 or .pls playlist lists: files (relative paths are
-/// relative to the playlist) and addresses, with the titles and lengths
-/// the playlist gives them.
+/// The playlist files Gamp opens.
+pub const LISTS: &[&str] = &["m3u", "m3u8", "pls", "wpl", "asx", "xspf", "b4s"];
+
+pub fn is_list(p: &Path) -> bool {
+    p.extension().is_some_and(|e| LISTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// What a playlist lists: files (relative paths are relative to the
+/// playlist) and addresses, with the titles and lengths it gives them.
 pub fn read_list(path: &Path) -> Vec<Listed> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+    let text = decode(&bytes);
     let base = path.parent().unwrap_or(Path::new("."));
-    let pls = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pls")) || text.trim_start().to_ascii_lowercase().starts_with("[playlist]");
-    if pls { parse_pls(&text, base) } else { parse_m3u(&text, base) }
+    let start = text.trim_start();
+    if start.starts_with('<') {
+        parse_xml(&text, base)
+    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pls")) || start.to_ascii_lowercase().starts_with("[playlist]") {
+        parse_pls(&text, base)
+    } else {
+        parse_m3u(&text, base)
+    }
+}
+
+/// A playlist's text however it was saved: UTF-8 or UTF-16 (by its mark),
+/// else the one-byte Windows text old players wrote.
+fn decode(bytes: &[u8]) -> String {
+    let (text, _, bad) = encoding_rs::UTF_8.decode(bytes);
+    if bad { encoding_rs::WINDOWS_1252.decode(bytes).0.into_owned() } else { text.into_owned() }
 }
 
 fn listed(place: &str, base: &Path, title: String, duration: Option<f64>) -> Option<Listed> {
+    if let Some(file) = place.strip_prefix("file:") {
+        // file:///folder/a%20b.mp3, file://localhost/C:/…, and Winamp 3's file:C:\…
+        let file = unpercent(file.trim_start_matches("//localhost").trim_start_matches("//"));
+        let file = if file.as_bytes().get(2) == Some(&b':') { file.trim_start_matches('/') } else { &file };
+        return listed(file, base, title, duration);
+    }
     if place.contains("://") {
         let title = if title.is_empty() { place.to_owned() } else { title };
         return Some(Listed::Link { url: place.to_owned(), title, duration });
     }
+    let p = find(place, base);
+    is_audio(&p).then_some(Listed::File(p))
+}
+
+/// Where a listed file is. A playlist made on Windows or on another disk
+/// names folders that are not here, so when the path as written is missing,
+/// its last parts are tried beside the playlist and up to two folders above.
+fn find(place: &str, base: &Path) -> PathBuf {
     let p = PathBuf::from(place);
     let p = if p.is_absolute() { p } else { base.join(p) };
-    is_audio(&p).then_some(Listed::File(p))
+    if p.exists() {
+        return p;
+    }
+    let parts: Vec<&str> = place.split(['\\', '/']).filter(|s| !s.is_empty() && !s.ends_with(':')).collect();
+    let under = |dir: &Path, from: usize| parts[from..].iter().fold(dir.to_path_buf(), |d, s| d.join(s));
+    let found = base.ancestors().take(3).flat_map(|dir| (0..parts.len()).map(move |i| (dir, i))).map(|(dir, i)| under(dir, i)).find(|c| c.exists());
+    // Not found: on a Mac, "Band\Song.mp3" is still shown as Song, not as one odd file name.
+    found.unwrap_or(if place.contains('\\') && !cfg!(windows) { under(base, 0) } else { p })
+}
+
+fn unpercent(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let hex = if b[i] == b'%' { s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) } else { None };
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What the XML playlists list (.wpl, .asx, .xspf, .b4s). Each names its
+/// tracks in one attribute or element, so no XML reader is needed.
+fn parse_xml(text: &str, base: &Path) -> Vec<Listed> {
+    let low = text.to_ascii_lowercase(); // same byte positions as `text`
+    let mut out = Vec::new();
+    for (open, close) in [("<media src=\"", "\""), ("<ref href=\"", "\""), ("<location>", "</location>"), ("playstring=\"", "\"")] {
+        let mut at = 0;
+        while let Some(i) = low[at..].find(open) {
+            let start = at + i + open.len();
+            let Some(len) = low[start..].find(close) else { break };
+            let place = text[start..start + len].trim().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+            out.extend(listed(&place, base, String::new(), None));
+            at = start + len;
+        }
+    }
+    out
 }
 
 fn parse_m3u(text: &str, base: &Path) -> Vec<Listed> {
@@ -338,6 +408,38 @@ mod tests {
         std::fs::write(&pls, "[playlist]\nNumberOfEntries=2\nFile1=a.mp3\nTitle1=Song\nLength1=12\nFile2=https://x.example/live\nTitle2=Live One\nLength2=-1\n").unwrap();
         let got = read_list(&pls);
         assert_eq!(got, vec![Listed::File(dir.join("a.mp3")), Listed::Link { url: "https://x.example/live".into(), title: "Live One".into(), duration: None }]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_playlists_open() {
+        let dir = std::env::temp_dir().join(format!("gamp-old-lists-{}", std::process::id()));
+        let lists = dir.join("Music").join("Lists");
+        std::fs::create_dir_all(&lists).unwrap();
+        std::fs::create_dir_all(dir.join("Music").join("Band")).unwrap();
+        let song = dir.join("Music").join("Band").join("Café & Bar.mp3");
+        std::fs::write(&song, b"").unwrap();
+        let song = song.canonicalize().unwrap();
+        let files = |name: &str, bytes: &[u8]| {
+            let p = lists.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            read_list(&p).into_iter().map(|l| match l { Listed::File(f) => f.canonicalize().unwrap_or(f), l => panic!("{l:?}") }).collect::<Vec<_>>()
+        };
+        // Windows text (é is one byte) and a path from a disk that is not here.
+        assert_eq!(files("win.m3u", b"#EXTM3U\r\n#EXTINF:5,x\r\nD:\\Music\\Band\\Caf\xe9 & Bar.mp3\r\n"), [song.clone()]);
+        // UTF-8 with a mark and no header, relative with backslashes.
+        assert_eq!(files("mark.m3u8", "\u{feff}..\\Band\\Café & Bar.mp3\n".as_bytes()), [song.clone()]);
+        // UTF-16, as Windows Media Player saved them.
+        let wpl: Vec<u8> = [0xFF, 0xFE].into_iter().chain("<?wpl version=\"1.0\"?><smil><body><seq><media src=\"..\\Band\\Café &amp; Bar.mp3\"/></seq></body></smil>".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(files("wmp.wpl", &wpl), [song.clone()]);
+        assert_eq!(files("x.xspf", "<playlist><trackList><track><location>file:///C:/Music/Band/Caf%C3%A9%20&amp;%20Bar.mp3</location></track></trackList></playlist>".as_bytes()), [song.clone()]);
+        assert_eq!(files("w3.b4s", "<WinampXML><playlist><entry Playstring=\"file:C:\\Music\\Band\\Café &amp; Bar.mp3\"><Name>x</Name></entry></playlist></WinampXML>".as_bytes()), [song.clone()]);
+        let asx = lists.join("radio.asx");
+        std::fs::write(&asx, "<ASX version=\"3.0\"><Entry><Ref href=\"http://a.example/live\"/></Entry></ASX>").unwrap();
+        assert_eq!(read_list(&asx), [Listed::Link { url: "http://a.example/live".into(), title: "http://a.example/live".into(), duration: None }]);
+        // A file that is nowhere is still listed, by its own name.
+        let gone = files("gone.m3u", b"C:\\Old\\Lost.mp3\n");
+        assert_eq!(gone[0].file_name().unwrap(), "Lost.mp3");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
