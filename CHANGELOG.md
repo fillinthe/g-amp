@@ -2,6 +2,14 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.32 (2026-12-02)
+
+Old playlists open, and G-Drop has cleaner looks.
+
+- **Old playlists open:** lists saved by older Windows players (their text and their `C:\Music\…` paths) no longer come up empty. When a list names a disk or folder that is not here, Gamp looks for the same folders beside the playlist and up to two folders above it.
+- **More playlist types:** WPL, ASX, XSPF and B4S open too, next to M3U and PLS.
+- **Eight new G-Drop presets (48 in all):** rings and bars on black with colour gradients: Pulse Ring, Neon Halo, Glass Ring, Sunset Ring, Mirror Bars, Midnight Bars, Skyline and Afterglow.
+
 ## 0.3.31 (2026-12-02)
 
 Usage and problem reports, the same way as the other G Workshop apps, and nothing that identifies you.
