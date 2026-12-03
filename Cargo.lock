@@ -1539,6 +1539,7 @@ dependencies = [
  "tokio",
  "winit",
  "winresource",
+ "x11rb",
 ]
 
 [[package]]

@@ -104,6 +104,10 @@ pub struct Win {
     pub local: (f64, f64),
     /// Outer position, desktop units (tracked; set when we move it).
     pub pos: (i32, i32),
+    /// Where the system last said the window is. On X11 a move lands a
+    /// little after we ask for it, and the pointer stays measured from here
+    /// until it does.
+    seen: Option<(i32, i32)>,
     pub visible: bool,
     /// Fully covered or on another Space: nothing to draw for.
     pub occluded: bool,
@@ -112,7 +116,7 @@ pub struct Win {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), visible: true, occluded: false, dirty: true }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -191,6 +195,7 @@ impl Win {
     pub fn moved(&mut self, p: PhysicalPosition<i32>) {
         let sf = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0);
         self.pos = desk_pos(p, sf);
+        self.seen = Some(self.pos);
     }
 
     pub fn set_size(&mut self, size: LogicalSize<u32>) {
@@ -243,8 +248,21 @@ impl Win {
 
     /// Pointer position on the screen, desktop units.
     pub fn global_cursor(&self) -> (f64, f64) {
+        // On X11, ask the server where the pointer is. Working it out from
+        // the window's place and the pointer inside it can't keep up while
+        // the window itself is being moved: XWayland reports moves late and
+        // the pointer events come measured from wherever the window was,
+        // so a drag overshoots, sticks and jumps.
+        #[cfg(target_os = "linux")]
+        if let Some(p) = self.window.as_ref().and_then(|w| x11_pointer(w)) {
+            return p;
+        }
         let k = if POINTS { 1.0 / self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0) } else { 1.0 };
-        (self.pos.0 as f64 + self.local.0 * k, self.pos.1 as f64 + self.local.1 * k)
+        // Elsewhere a move takes effect at once; on Linux (X11) it doesn't,
+        // and measuring from where we asked the window to go made every
+        // step of a drag overshoot the last, flinging the window about.
+        let pos = if cfg!(target_os = "linux") { self.seen.unwrap_or(self.pos) } else { self.pos };
+        (pos.0 as f64 + self.local.0 * k, pos.1 as f64 + self.local.1 * k)
     }
 
     /// Copies the frame to the window, scaled up sharply to fill it.
@@ -421,4 +439,34 @@ mod tests {
         assert!(cover.iter().all(|c| (230..=340).contains(c)), "{cover:?}");
         assert_eq!(blend(0x000000, 0xFFFFFF, 128), 0x7F7F7F);
     }
+}
+
+/// The pointer on the screen (physical pixels, which are desktop units on
+/// Linux), straight from the X server; `None` when the window isn't an X11
+/// one (Wayland) or the server can't be reached.
+#[cfg(target_os = "linux")]
+fn x11_pointer(window: &Window) -> Option<(f64, f64)> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::OnceCell;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::ConnectionExt;
+    use x11rb::rust_connection::RustConnection;
+
+    if !matches!(window.window_handle().ok()?.as_raw(), RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) {
+        return None;
+    }
+    thread_local! {
+        static X: OnceCell<Option<(RustConnection, u32)>> = const { OnceCell::new() };
+    }
+    X.with(|x| {
+        let (conn, root) = x
+            .get_or_init(|| {
+                let (conn, screen) = x11rb::connect(None).ok()?;
+                let root = conn.setup().roots.get(screen)?.root;
+                Some((conn, root))
+            })
+            .as_ref()?;
+        let r = conn.query_pointer(*root).ok()?.reply().ok()?;
+        Some((r.root_x as f64, r.root_y as f64))
+    })
 }
