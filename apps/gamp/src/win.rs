@@ -104,6 +104,10 @@ pub struct Win {
     pub local: (f64, f64),
     /// Outer position, desktop units (tracked; set when we move it).
     pub pos: (i32, i32),
+    /// Where the system last said the window is. On X11 a move lands a
+    /// little after we ask for it, and the pointer stays measured from here
+    /// until it does.
+    seen: Option<(i32, i32)>,
     pub visible: bool,
     /// Fully covered or on another Space: nothing to draw for.
     pub occluded: bool,
@@ -112,7 +116,7 @@ pub struct Win {
 
 impl Win {
     pub fn headless() -> Win {
-        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), visible: true, occluded: false, dirty: true }
+        Win { window: None, surface: None, frame: Frame::new(1, 1), cursor: (0, 0), local: (0.0, 0.0), pos: (0, 0), seen: None, visible: true, occluded: false, dirty: true }
     }
 
     /// A borderless window `size` logical pixels big at `pos` (desktop units).
@@ -155,6 +159,8 @@ impl Win {
                 if let Ok(p) = window.outer_position() {
                     w.pos = desk_pos(p, window.scale_factor());
                 }
+                #[cfg(target_os = "linux")]
+                x11_keep_picture(&window, (0, 0));
                 w.window = Some(window);
                 w.surface = surface;
             }
@@ -191,6 +197,38 @@ impl Win {
     pub fn moved(&mut self, p: PhysicalPosition<i32>) {
         let sf = self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0);
         self.pos = desk_pos(p, sf);
+        self.seen = Some(self.pos);
+    }
+
+    /// Moves the window to (x, y) (desktop units) and makes it `size` big,
+    /// at once where the system allows it.
+    pub fn move_resize(&mut self, x: i32, y: i32, size: LogicalSize<u32>) {
+        #[cfg(target_os = "linux")]
+        if let Some(w) = &self.window {
+            // Through winit first: it also tells the window manager the new
+            // size is allowed (the window isn't freely resizable), which a
+            // bare ConfigureWindow would be refused without.
+            let _ = w.request_inner_size(size);
+            let p = size.to_physical::<u32>(w.scale_factor());
+            if x11_move_resize(w, x, y, p.width, p.height).is_some() {
+                self.pos = (x, y);
+                self.dirty = true;
+                return;
+            }
+        }
+        self.set_size(size);
+        self.move_to(x, y);
+    }
+
+    /// Keeps the picture through size changes, anchored to the corner that
+    /// stays still while an edge is dragged (see `x11_keep_picture`).
+    pub fn keep_picture(&self, anchor: (i8, i8)) {
+        #[cfg(target_os = "linux")]
+        if let Some(w) = &self.window {
+            x11_keep_picture(w, anchor);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = anchor;
     }
 
     pub fn set_size(&mut self, size: LogicalSize<u32>) {
@@ -243,8 +281,21 @@ impl Win {
 
     /// Pointer position on the screen, desktop units.
     pub fn global_cursor(&self) -> (f64, f64) {
+        // On X11, ask the server where the pointer is. Working it out from
+        // the window's place and the pointer inside it can't keep up while
+        // the window itself is being moved: XWayland reports moves late and
+        // the pointer events come measured from wherever the window was,
+        // so a drag overshoots, sticks and jumps.
+        #[cfg(target_os = "linux")]
+        if let Some(p) = self.window.as_ref().and_then(|w| x11_pointer(w)) {
+            return p;
+        }
         let k = if POINTS { 1.0 / self.window.as_ref().map(|w| w.scale_factor()).unwrap_or(1.0) } else { 1.0 };
-        (self.pos.0 as f64 + self.local.0 * k, self.pos.1 as f64 + self.local.1 * k)
+        // Elsewhere a move takes effect at once; on Linux (X11) it doesn't,
+        // and measuring from where we asked the window to go made every
+        // step of a drag overshoot the last, flinging the window about.
+        let pos = if cfg!(target_os = "linux") { self.seen.unwrap_or(self.pos) } else { self.pos };
+        (pos.0 as f64 + self.local.0 * k, pos.1 as f64 + self.local.1 * k)
     }
 
     /// Copies the frame to the window, scaled up sharply to fill it.
@@ -421,4 +472,79 @@ mod tests {
         assert!(cover.iter().all(|c| (230..=340).contains(c)), "{cover:?}");
         assert_eq!(blend(0x000000, 0xFFFFFF, 128), 0x7F7F7F);
     }
+}
+
+/// Runs `f` with a connection to the X server, its root window and this
+/// window's X id; `None` when the window isn't an X11 one (Wayland) or the
+/// server can't be reached. One connection per thread, opened on first use.
+#[cfg(target_os = "linux")]
+fn with_x11<T>(window: &Window, f: impl FnOnce(&x11rb::rust_connection::RustConnection, u32, u32) -> Option<T>) -> Option<T> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::OnceCell;
+    use x11rb::connection::Connection;
+    use x11rb::rust_connection::RustConnection;
+
+    let id = match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => h.window as u32,
+        RawWindowHandle::Xcb(h) => h.window.get(),
+        _ => return None,
+    };
+    thread_local! {
+        static X: OnceCell<Option<(RustConnection, u32)>> = const { OnceCell::new() };
+    }
+    X.with(|x| {
+        let (conn, root) = x
+            .get_or_init(|| {
+                let (conn, screen) = x11rb::connect(None).ok()?;
+                let root = conn.setup().roots.get(screen)?.root;
+                Some((conn, root))
+            })
+            .as_ref()?;
+        f(conn, *root, id)
+    })
+}
+
+/// The pointer on the screen (physical pixels, which are desktop units on
+/// Linux), straight from the X server.
+#[cfg(target_os = "linux")]
+fn x11_pointer(window: &Window) -> Option<(f64, f64)> {
+    use x11rb::protocol::xproto::ConnectionExt;
+    with_x11(window, |conn, root, _| {
+        let r = conn.query_pointer(root).ok()?.reply().ok()?;
+        Some((r.root_x as f64, r.root_y as f64))
+    })
+}
+
+/// Moves and resizes the window in one request, so the two can't land
+/// apart (which makes a window resized from its left or top edge jump).
+#[cfg(target_os = "linux")]
+fn x11_move_resize(window: &Window, x: i32, y: i32, w: u32, h: u32) -> Option<()> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
+    with_x11(window, |conn, _, id| {
+        conn.configure_window(id, &ConfigureWindowAux::new().x(x).y(y).width(w).height(h)).ok()?;
+        conn.flush().ok()?;
+        Some(())
+    })
+}
+
+/// Keeps the window's picture when it changes size, anchored to the corner
+/// that stays still (`anchor`: -1 for an edge being dragged on the left or
+/// top), and never clears new parts to black. Otherwise X throws the
+/// picture away at every step of a resize and the window blinks black until
+/// it is drawn again.
+#[cfg(target_os = "linux")]
+fn x11_keep_picture(window: &Window, anchor: (i8, i8)) {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, Gravity};
+    with_x11(window, |conn, _, xid| {
+        let g = match (anchor.0 < 0, anchor.1 < 0) {
+            (false, false) => Gravity::NORTH_WEST,
+            (true, false) => Gravity::NORTH_EAST,
+            (false, true) => Gravity::SOUTH_WEST,
+            (true, true) => Gravity::SOUTH_EAST,
+        };
+        conn.change_window_attributes(xid, &ChangeWindowAttributesAux::new().bit_gravity(g).background_pixmap(x11rb::NONE)).ok()?;
+        conn.flush().ok()
+    });
 }

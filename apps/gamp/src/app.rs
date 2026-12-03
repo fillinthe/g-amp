@@ -1532,7 +1532,17 @@ impl App {
     }
 
     pub fn release(&mut self, k: Kind, el: Option<&ActiveEventLoop>) {
-        if self.drag.take().is_some() || self.resize.take().is_some() {
+        if self.drag.take().is_some() {
+            return;
+        }
+        if let Some(r) = self.resize.take() {
+            // Back to keeping the top-left corner (a left or top edge drag of
+            // G-Drop kept the opposite one).
+            if r.dir.0 < 0 || r.dir.1 < 0 {
+                if let Some(w) = self.win(k) {
+                    w.keep_picture((0, 0));
+                }
+            }
             return;
         }
         match k {
