@@ -997,14 +997,14 @@ impl App {
     fn reports_go(&mut self) {
         crate::stats::opened(gamp_ui::lang::code());
         if let Some(e) = self.crashed.take() {
-            crate::stats::problem(&e);
+            crate::stats::problem(&e, None);
         }
     }
 
     /// A problem the person saw (English), when reports are on.
-    pub(crate) fn problem(&self, message: &str) {
+    pub(crate) fn problem(&self, message: &str, why: Option<&'static str>) {
         if self.stats_told && !self.stats_off {
-            crate::stats::problem(message);
+            crate::stats::problem(message, why);
         }
     }
 

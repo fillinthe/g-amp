@@ -43,9 +43,12 @@ pub fn opened(lang: &str) {
 /// Something went wrong: reported only as wording Gamp itself holds (see
 /// `safe`), and each wording once per run, so a list of failing tracks is
 /// one report.
-pub fn problem(message: &str) {
+pub fn problem(message: &str, why: Option<&'static str>) {
     static SENT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-    let Some(message) = safe(message) else { return };
+    let Some(mut message) = safe(message) else { return };
+    if let Some(why) = why {
+        message = format!("{message} [{why}]");
+    }
     if !SENT.lock().unwrap().get_or_insert_with(HashSet::new).insert(message.clone()) {
         return;
     }
@@ -89,9 +92,41 @@ pub fn safe(message: &str) -> Option<String> {
     gamp_ui::lang::table(1).contains_key(message).then(|| message.to_string())
 }
 
+/// Why something failed, as one of Gamp's own fixed words, picked from the
+/// error the person saw (which itself is never sent).
+pub fn why(error: &str) -> &'static str {
+    let e = error.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if has(&["no such file", "os error 2)", "not found", "404"]) {
+        "not found"
+    } else if has(&["permission", "os error 13", "401", "403", "denied"]) {
+        "no access"
+    } else if has(&["unsupported", "no audio in", "codec", "can't seek"]) {
+        "unsupported format"
+    } else if has(&["malformed", "decode", "invalid", "end of stream", "unexpected eof"]) {
+        "damaged file"
+    } else if has(&["timed out", "timeout", "connect", "dns", "request", "network", "reset", "http"]) {
+        "network"
+    } else if has(&["output device"]) {
+        "no sound output"
+    } else {
+        "other"
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::safe;
+    use super::{safe, why};
+
+    #[test]
+    fn reasons_are_gamps_own_words() {
+        assert_eq!(why("io error: No such file or directory (os error 2)"), "not found");
+        assert_eq!(why("Permission denied (os error 13)"), "no access");
+        assert_eq!(why("unsupported feature: core (probe): no suitable format reader found"), "unsupported format");
+        assert_eq!(why("malformed stream: invalid frame"), "damaged file");
+        assert_eq!(why("error sending request: operation timed out"), "network");
+        assert_eq!(why("Wish You Were Here"), "other");
+    }
 
     #[test]
     fn reports_carry_nothing_from_outside_gamp() {

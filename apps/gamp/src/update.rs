@@ -246,7 +246,7 @@ impl App {
         let english = gamp_ui::lang::fill(text, args);
         if english.starts_with("CAN'T") {
             // The wording without what filled it in (titles, names): never the music.
-            self.problem(text);
+            self.problem(text, (text == "CAN'T PLAY: {}" && args.len() == 1).then(|| crate::stats::why(&args[0].to_string())));
             self.last_error = Some(english);
         }
         let text = gamp_ui::lang::tmf(text, args);
