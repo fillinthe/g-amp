@@ -2,6 +2,14 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.33 (2026-12-05)
+
+Streaming keeps playing when your computer is busy.
+
+- **No more skips under load:** Gamp keeps five seconds of music ready (it was half a second), so a busy disk or a computer short on memory no longer makes SoundCloud and other streams stutter. The equalizer, volume and pause still answer at once.
+- **Seek and stop after this track near a song's end** act on the song you are hearing, even when the next one is already loading.
+- **Problem reports say why a track couldn't play** (not found, no access, unsupported format, damaged file, network), still in Gamp's own words and never your file names or titles.
+
 ## 0.3.32 (2026-12-02)
 
 Old playlists open, and G-Drop has cleaner looks.
