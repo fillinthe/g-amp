@@ -108,3 +108,49 @@ fn plays_seeks_and_continues_gaplessly() {
     wait_for(&p, 15.0, |e| matches!(e, Event::Error { .. }));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Seconds of audio sit between the decoder and the speakers, so the next
+/// track is already decoding while this one's end plays: seek and "stop
+/// after this track" still act on the one being heard.
+#[test]
+fn seek_and_unqueue_act_on_the_heard_track() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-heard-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    tone(&a, 2.0, 44100, 440.0);
+    tone(&b, 2.0, 44100, 880.0);
+
+    let p = Player::new(OutputKind::Null).unwrap();
+    let first = p.load(Input::file(&a).unwrap(), true);
+    let second = p.queue(Input::file(&b).unwrap());
+    wait_for(&p, 15.0, |e| matches!(e, Event::Started { id, .. } if *id == first));
+    std::thread::sleep(Duration::from_millis(300));
+
+    p.seek(1.0);
+    let until = Instant::now() + Duration::from_secs(5);
+    while p.status().position < 1.0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let s = p.status();
+    assert_eq!(s.track, Some(first));
+    assert!(s.position >= 1.0 && s.position < 1.6, "{}", s.position);
+
+    // A different next track replaces the one already decoding.
+    let _ = second;
+    let other = p.queue(Input::file(&a).unwrap());
+    let e = wait_for(&p, 60.0, |e| matches!(e, Event::Started { .. }));
+    assert!(matches!(e, Event::Started { id, .. } if id == other), "{e:?}");
+
+    // ...unless told to stop after this track.
+    let third = p.load(Input::file(&a).unwrap(), true);
+    p.queue(Input::file(&b).unwrap());
+    wait_for(&p, 15.0, |e| matches!(e, Event::Started { id, .. } if *id == third));
+    std::thread::sleep(Duration::from_millis(300));
+    p.unqueue();
+    // (The silent output can run several times slower than real time.)
+    let e = wait_for(&p, 60.0, |e| matches!(e, Event::Started { .. } | Event::Finished { .. }));
+    assert!(matches!(e, Event::Finished { id } if id == third), "{e:?}");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(p.status().state, State::Stopped);
+    let _ = std::fs::remove_dir_all(&dir);
+}

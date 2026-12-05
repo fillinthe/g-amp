@@ -828,8 +828,12 @@ impl App {
         if entry.live {
             return;
         }
+        let key = format!("{next} {} {}", entry.path.display(), entry.url.as_deref().unwrap_or(""));
+        if self.player.is_queued(&key) {
+            return;
+        }
         if let Ok(input) = self.input_for(&entry) {
-            let id = self.player.queue(input);
+            let id = self.player.queue_as(key, input);
             self.ids.insert(id, next);
         }
     }

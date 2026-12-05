@@ -20,6 +20,8 @@ pub struct Shared {
     pub frames_read: AtomicU64,
     pub underruns: AtomicU64,
     pub rate: AtomicU32,
+    /// New EQ settings for the output to take up.
+    pub eq: std::sync::Mutex<Option<crate::EqSettings>>,
 }
 
 impl Shared {
@@ -32,6 +34,7 @@ impl Shared {
             frames_read: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             rate: AtomicU32::new(48000),
+            eq: std::sync::Mutex::new(None),
         }
     }
     pub fn volume(&self) -> f32 {
@@ -64,6 +67,7 @@ struct Tap {
     ring: rtrb::Consumer<f32>,
     analysis: rtrb::Producer<f32>,
     limiter: Limiter,
+    eq: crate::eq::Equalizer,
 }
 
 /// Eases loud peaks down instead of cutting them off flat (which is what
@@ -118,6 +122,10 @@ impl Tap {
             s.frames_read.fetch_add((n / 2) as u64, Ordering::AcqRel);
             s.flush.store(false, Ordering::Release);
         }
+        // Never waits: a change held up now is taken on the next callback.
+        if let Some(eq) = s.eq.try_lock().ok().and_then(|mut e| e.take()) {
+            self.eq.set(eq);
+        }
         let silence = T::from_sample(0.0f32);
         if s.paused.load(Ordering::Relaxed) {
             out.iter_mut().for_each(|o| *o = silence);
@@ -140,6 +148,9 @@ impl Tap {
                     (0.0, 0.0)
                 }
             };
+            let mut lr = [l, r];
+            self.eq.process(&mut lr);
+            let [l, r] = lr;
             let _ = self.analysis.push((l + r) * 0.5);
             let (l, r) = self.limiter.run(l * gl, r * gr);
             if channels == 1 {
@@ -165,7 +176,7 @@ const REST_AFTER: Duration = Duration::from_secs(5);
 /// Starts the output; returns its sample rate. The stream lives on its
 /// own thread for the life of the program.
 pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, analysis: rtrb::Producer<f32>) -> anyhow::Result<u32> {
-    let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000) };
+    let mut tap = Tap { shared: shared.clone(), ring, analysis, limiter: Limiter::new(48000), eq: crate::eq::Equalizer::new(48000, Default::default()) };
     if kind != OutputKind::Device {
         let rate = 48000;
         shared.rate.store(rate, Ordering::Relaxed);
@@ -182,6 +193,7 @@ pub fn start(kind: OutputKind, shared: Arc<Shared>, ring: rtrb::Consumer<f32>, a
             let rate = config.sample_rate();
             let channels = config.channels() as usize;
             tap.limiter = Limiter::new(rate);
+            tap.eq.set_rate(rate);
             let mut stream_config: cpal::StreamConfig = config.config();
             // About 20 ms per callback: responsive, gentle on the CPU.
             stream_config.buffer_size = cpal::BufferSize::Default;

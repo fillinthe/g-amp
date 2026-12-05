@@ -24,13 +24,13 @@ pub use eq::EqSettings;
 pub use output::OutputKind;
 
 use decode::Source;
-use eq::Equalizer;
 use output::Shared;
 use resample::Resampler;
 
-/// Half a second of audio in the ring: plenty for slow disks and networks,
-/// short enough that the EQ answers quickly.
-const RING_SECONDS: f32 = 0.5;
+/// Five seconds of audio in the ring, so a busy computer (swapping, a
+/// disk under load) doesn't make the music skip. The EQ, volume and pause
+/// act at the output, after the ring, so they still answer at once.
+const RING_SECONDS: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -64,7 +64,6 @@ enum Cmd {
     Pause,
     Stop,
     Seek(f64),
-    Eq(EqSettings),
 }
 
 /// One stretch of the ring's timeline: track `id` starts being heard when
@@ -93,6 +92,7 @@ pub struct Player {
     analysis: Mutex<analysis::Tap>,
     next_id: std::sync::atomic::AtomicU64,
     eq: Mutex<EqSettings>,
+    queued: Mutex<Option<(u64, String)>>,
 }
 
 impl Player {
@@ -114,8 +114,8 @@ impl Player {
             rate,
             cmds: cmd_rx,
             events: ev_tx,
-            eq: Equalizer::new(rate, EqSettings::default()),
             current: None,
+            done: VecDeque::new(),
             queued: None,
             opening: None,
             resampler: None,
@@ -133,6 +133,7 @@ impl Player {
             analysis: Mutex::new(analysis::Tap::new(ana_rx)),
             next_id: 1.into(),
             eq: Mutex::new(EqSettings::default()),
+            queued: Mutex::new(None),
         })
     }
 
@@ -142,6 +143,7 @@ impl Player {
 
     /// Replaces what is playing. Returns the track's id for events.
     pub fn load(&self, input: Input, play: bool) -> u64 {
+        *self.queued.lock().unwrap() = None;
         let id = self.id();
         let _ = self.cmd.send(Cmd::Load { id, input, play });
         id
@@ -149,14 +151,30 @@ impl Player {
 
     /// Plays `input` straight after the current track, with no gap.
     pub fn queue(&self, input: Input) -> u64 {
+        *self.queued.lock().unwrap() = None;
         let id = self.id();
         let _ = self.cmd.send(Cmd::Queue { id, input });
         id
     }
 
+    /// `queue`, remembering the track as `key`: see `is_queued`.
+    pub fn queue_as(&self, key: String, input: Input) -> u64 {
+        let id = self.queue(input);
+        *self.queued.lock().unwrap() = Some((id, key));
+        id
+    }
+
+    /// Whether `key` is queued and not yet heard. Asking for it again would
+    /// play it twice when it's already decoding behind the heard track.
+    pub fn is_queued(&self, key: &str) -> bool {
+        let heard = self.status().track.unwrap_or(0);
+        self.queued.lock().unwrap().as_ref().is_some_and(|(id, k)| k == key && *id > heard)
+    }
+
     /// Forgets the queued next track: playback stops when this one ends
-    /// (unless its last half second is already playing into the next).
+    /// (even when the next one is already buffered behind it).
     pub fn unqueue(&self) {
+        *self.queued.lock().unwrap() = None;
         let _ = self.cmd.send(Cmd::Unqueue);
     }
 
@@ -167,6 +185,7 @@ impl Player {
         let _ = self.cmd.send(Cmd::Pause);
     }
     pub fn stop(&self) {
+        *self.queued.lock().unwrap() = None;
         let _ = self.cmd.send(Cmd::Stop);
     }
     pub fn seek(&self, secs: f64) {
@@ -190,7 +209,7 @@ impl Player {
 
     pub fn set_eq(&self, eq: EqSettings) {
         *self.eq.lock().unwrap() = eq;
-        let _ = self.cmd.send(Cmd::Eq(eq));
+        *self.shared.eq.lock().unwrap() = Some(eq);
     }
     pub fn eq(&self) -> EqSettings {
         *self.eq.lock().unwrap()
@@ -236,8 +255,10 @@ struct Worker {
     rate: u32,
     cmds: Receiver<Cmd>,
     events: Sender<Event>,
-    eq: Equalizer,
     current: Option<(u64, Source)>,
+    /// The last tracks decoded to their end, kept while they may still be
+    /// in the ring (see `back_to_audible`).
+    done: VecDeque<(u64, Source)>,
     queued: Option<(u64, Input)>,
     /// The queued track, being opened ahead of time (network tracks take a
     /// moment to connect: opened at the very end, the change would skip).
@@ -281,8 +302,6 @@ impl Worker {
             match source.next(&mut decoded) {
                 Ok(Some(())) => {
                     let rate = source.info().rate;
-                    self.eq.set_rate(rate);
-                    self.eq.process(&mut decoded);
                     self.convert(rate, &decoded);
                     if self.queued.is_some() && self.near_end(id) {
                         self.open_queued_early();
@@ -411,6 +430,7 @@ impl Worker {
             Cmd::Load { id, input, play } => {
                 self.flush();
                 self.current = None;
+                self.done.clear();
                 self.queued = None;
                 self.opening = None;
                 self.timeline.lock().unwrap().segments.clear();
@@ -421,9 +441,38 @@ impl Worker {
                     self.set_state(State::Stopped);
                 }
             }
-            Cmd::Unqueue => (self.queued, self.opening) = (None, None),
+            Cmd::Unqueue => {
+                (self.queued, self.opening) = (None, None);
+                // A next track already decoded behind the heard one's end
+                // goes too, and playback ends where it would have begun.
+                let read = self.shared.frames_read.load(Ordering::Acquire);
+                let heard = self.heard();
+                let mut t = self.timeline.lock().unwrap();
+                if let Some(start) = t.segments.iter().find(|s| s.start > read && Some(s.id) != heard).map(|s| s.start) {
+                    t.segments.retain(|s| s.start < start);
+                    t.end = Some(start);
+                    drop(t);
+                    self.current = None;
+                    self.done.retain(|(id, _)| Some(*id) == heard);
+                }
+            }
             Cmd::Queue { id, input } => {
                 self.opening = None;
+                // The old next track already decoding behind the heard one's
+                // end: it's dropped, and the heard one picks up from where it is.
+                let read = self.shared.frames_read.load(Ordering::Acquire);
+                let heard = self.heard();
+                let at = {
+                    let t = self.timeline.lock().unwrap();
+                    let past = t.segments.iter().any(|s| s.start > read && Some(s.id) != heard);
+                    let seg = t.segments.iter().take_while(|s| s.start <= read).last();
+                    seg.filter(|_| past).map(|s| s.base + (read - s.start) as f64 / self.rate as f64)
+                };
+                if let Some(at) = at {
+                    self.back_to_audible();
+                    self.opening = None;
+                    self.command(Cmd::Seek(at));
+                }
                 if self.current.is_none() {
                     if self.open(id, input) {
                         self.set_state(State::Playing);
@@ -443,6 +492,7 @@ impl Worker {
                 }
             }
             Cmd::Stop => {
+                self.back_to_audible();
                 self.flush();
                 self.queued = None;
                 self.opening = None;
@@ -461,6 +511,7 @@ impl Worker {
                 self.set_state(State::Stopped);
             }
             Cmd::Seek(secs) => {
+                self.back_to_audible();
                 let Some((id, source)) = self.current.as_mut() else { return };
                 let id = *id;
                 if !source.info().seekable {
@@ -479,8 +530,38 @@ impl Worker {
                     }
                 }
             }
-            Cmd::Eq(eq) => self.eq.set(eq),
         }
+    }
+
+    /// Seek and Stop are for the track being heard. When the decoder has
+    /// already moved on (the heard track's end is still in the ring), that
+    /// track becomes the current one again and the next one waits to follow
+    /// it from its start, as if just opened.
+    fn back_to_audible(&mut self) {
+        let heard = self.heard();
+        let Some(i) = self.done.iter().position(|(id, _)| Some(*id) == heard) else { return };
+        // ponytail: with a track already opening behind them, things stay as they were.
+        if self.opening.is_some() {
+            return;
+        }
+        let mut later = self.done.drain(i..).collect::<VecDeque<_>>();
+        self.done.clear();
+        let heard = later.pop_front();
+        let next = later.pop_front().or(std::mem::replace(&mut self.current, heard));
+        if let Some((next, mut source)) = next {
+            // A live stream can't go back to its start: it's dropped.
+            if source.seek(0.0).is_ok() {
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let _ = tx.send(Ok(source));
+                self.opening = Some((next, rx));
+            }
+        }
+    }
+
+    /// The track the output is playing now.
+    fn heard(&self) -> Option<u64> {
+        let read = self.shared.frames_read.load(Ordering::Acquire);
+        self.timeline.lock().unwrap().segments.iter().take_while(|s| s.start <= read).last().map(|s| s.id)
     }
 
     fn track_done(&mut self, id: u64) {
@@ -492,7 +573,12 @@ impl Worker {
         while !self.drain_backlog() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.current = None;
+        if let Some(c) = self.current.take() {
+            self.done.push_back(c);
+            if self.done.len() > 3 {
+                self.done.pop_front();
+            }
+        }
         // Gapless: the next track's audio follows directly in the ring.
         if let Some((next, rx)) = self.opening.take() {
             let source = rx.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("couldn't open the next track")));
@@ -536,6 +622,8 @@ impl Worker {
                 t.segments.clear();
                 drop(t);
                 self.set_state(State::Stopped);
+                // Anything decoded past the end (an unqueued next track) is dropped.
+                self.flush();
             }
         }
     }
