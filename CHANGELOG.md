@@ -2,6 +2,15 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.34 (2026-12-07)
+
+More music plays.
+
+- **Opus and WavPack:** `.opus` files (and Opus in `.ogg`, `.webm` and `.mka`) and `.wv` files now play, seek and show their length.
+- **Apple Lossless in CAF** files plays too.
+- **Seeking near the end of M4A and AAC files** works after the whole song has loaded.
+- **Problem reports name the file type** when a track can't play (for example "unsupported format: wma"), from a fixed list of format names, so the type, never the file's name, is what's sent.
+
 ## 0.3.33 (2026-12-05)
 
 Streaming keeps playing when your computer is busy.
