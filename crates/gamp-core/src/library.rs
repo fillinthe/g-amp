@@ -27,6 +27,9 @@ pub const AUDIO_TYPES: &[(&str, &str)] = &[
     ("oga", "audio/ogg"),
     ("opus", "audio/ogg"),
     ("webm", "audio/webm"),
+    ("mka", "audio/x-matroska"),
+    ("caf", "audio/x-caf"),
+    ("wv", "audio/x-wavpack"),
 ];
 
 /// Folders that NAS boxes and operating systems fill with things that are

@@ -1,16 +1,40 @@
 //! Turns an input into stereo f32 samples: anything Symphonia reads (MP3,
-//! FLAC, AAC/M4A, Ogg Vorbis, WAV, AIFF, ALAC, MKV/WebM audio), or PCM that
-//! is already decoded (Spotify).
+//! FLAC, AAC/M4A, Ogg Vorbis, Opus, WAV, AIFF, ALAC, WavPack, MKV/WebM
+//! audio), or PCM that is already decoded (Spotify).
 
 use crossbeam_channel::Receiver;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::DecoderOptions;
+use std::sync::OnceLock;
+
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymError;
+use symphonia::core::formats::probe::{Hint, Probe};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadOnlySource};
-use symphonia::core::meta::{MetadataOptions, StandardTagKey, Tag};
-use symphonia::core::probe::Hint;
+use symphonia::core::meta::{MetadataOptions, StandardTag, Tag};
 use symphonia::core::units::Time;
+
+/// Symphonia's own decoders plus Opus (libopus) and WavPack.
+fn codecs() -> &'static CodecRegistry {
+    static R: OnceLock<CodecRegistry> = OnceLock::new();
+    R.get_or_init(|| {
+        let mut r = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut r);
+        r.register_audio_decoder::<symphonia_adapter_libopus::OpusDecoder>();
+        r.register_audio_decoder::<symphonia_codec_wavpack::WavPackDecoder>();
+        r
+    })
+}
+
+fn probe() -> &'static Probe {
+    static P: OnceLock<Probe> = OnceLock::new();
+    P.get_or_init(|| {
+        let mut p = Probe::new();
+        symphonia::default::register_enabled_formats(&mut p);
+        p.register_format::<symphonia_codec_wavpack::WavPackReader<'_>>();
+        p
+    })
+}
 
 pub type Reopen = std::sync::Arc<dyn Fn(f64) -> anyhow::Result<Input> + Send + Sync>;
 
@@ -63,11 +87,15 @@ pub enum Source {
 }
 
 pub struct Media {
-    format: Box<dyn FormatReader>,
-    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    /// Always there; taken only while it's opened again (see `seek`).
+    format: Option<Box<dyn FormatReader>>,
+    ext: Option<String>,
+    /// Read to the end (see `seek`).
+    ended: bool,
+    decoder: Box<dyn AudioDecoder>,
     track: u32,
     info: Format,
-    buf: Option<SampleBuffer<f32>>,
+    buf: Vec<f32>,
     /// After an accurate seek: frames still to drop before the target.
     skip: u64,
     /// ReplayGain, as a factor (1.0 when the file has none).
@@ -76,6 +104,12 @@ pub struct Media {
     /// another beginning elsewhere.
     start: f64,
     reopen: Option<Reopen>,
+}
+
+impl Media {
+    fn reader(&mut self) -> &mut Box<dyn FormatReader> {
+        self.format.as_mut().expect("reader")
+    }
 }
 
 pub struct Pcm {
@@ -130,39 +164,50 @@ impl Source {
                 if let Some(e) = ext.as_deref() {
                     hint.with_extension(e);
                 }
-                let mut probed = symphonia::default::get_probe().format(
-                    &hint,
-                    mss,
-                    &FormatOptions { enable_gapless: true, ..Default::default() },
-                    &MetadataOptions::default(),
-                )?;
-                let mut format = probed.format;
+                let mut format = probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?;
                 opening.store(false, std::sync::atomic::Ordering::Relaxed);
-                // Tags ahead of the container (ID3v2) and the container's own.
-                let mut tags: Vec<Tag> = probed.metadata.get().and_then(|m| m.current().map(|r| r.tags().to_vec())).unwrap_or_default();
-                tags.extend(format.metadata().current().map(|r| r.tags().to_vec()).unwrap_or_default());
+                // Every revision: tags ahead of the container (ID3v2) and the container's own.
+                let mut tags: Vec<Tag> = Vec::new();
+                loop {
+                    let mut m = format.metadata();
+                    if let Some(r) = m.current() {
+                        tags.extend(r.media.tags.iter().cloned());
+                        tags.extend(r.per_track.iter().flat_map(|t| t.metadata.tags.iter().cloned()));
+                    }
+                    if m.is_latest() {
+                        break;
+                    }
+                    m.pop();
+                }
                 let gain = replay_gain(&tags);
                 let track = format
                     .tracks()
                     .iter()
-                    .find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL)
+                    .find(|t| t.codec_params.as_ref().and_then(|p| p.audio()).is_some())
                     .ok_or_else(|| anyhow::anyhow!("no audio in this file"))?;
-                let params = track.codec_params.clone();
-                let decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+                let params = track.codec_params.as_ref().and_then(|p| p.audio()).cloned().ok_or_else(|| anyhow::anyhow!("no audio in this file"))?;
+                let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
                 let rate = params.sample_rate.unwrap_or(44100);
-                let duration = params.n_frames.filter(|n| *n > 0).map(|n| n as f64 / rate as f64).or(told.filter(|d| *d > 0.0));
+                let exact = track.time_base.zip(track.duration).and_then(|(tb, d)| tb.calc_duration(d)).map(|t| t.as_secs_f64());
+                // MKV/WebM give the length for the whole file only.
+                let media = format.media_info();
+                let exact = exact.or(media.time_base.zip(media.duration).and_then(|(tb, d)| tb.calc_duration(d)).map(|t| t.as_secs_f64()));
+                let (exact, told) = (exact.filter(|d| *d > 0.0), told.filter(|d| *d > 0.0));
+                // A fragmented stream's own length is only its first fragment's.
+                let duration = if fragmented { told.or(exact) } else { exact.or(told) };
                 let kbps = match (bytes, duration) {
                     (Some(b), Some(d)) if d > 0.5 => Some((b as f64 * 8.0 / d / 1000.0).round() as u32),
-                    _ => params.bits_per_coded_sample.map(|b| b * rate * params.channels.map(|c| c.count() as u32).unwrap_or(2) / 1000),
+                    _ => params.bits_per_coded_sample.map(|b| b * rate * params.channels.as_ref().map(|c| c.count() as u32).unwrap_or(2) / 1000),
                 };
                 let info = Format {
                     rate,
-                    channels: params.channels.map(|c| c.count() as u16).unwrap_or(2),
+                    channels: params.channels.as_ref().map(|c| c.count() as u16).unwrap_or(2),
                     duration,
                     kbps,
                     seekable: seekable && duration.is_some(),
                 };
-                Ok(Source::Media(Media { track: track.id, format, decoder, info, buf: None, skip: 0, gain, start, reopen }))
+                let track = track.id;
+                Ok(Source::Media(Media { track, format: Some(format), ext, ended: false, decoder, info, buf: Vec::new(), skip: 0, gain, start, reopen }))
             }
         }
     }
@@ -186,16 +231,23 @@ impl Source {
                 Err(_) => Ok(None),
             },
             Source::Media(m) => loop {
-                let packet = match m.format.next_packet() {
-                    Ok(p) => p,
-                    Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+                let packet = match m.reader().next_packet() {
+                    Ok(Some(p)) => p,
+                    Ok(None) => {
+                        m.ended = true;
+                        return Ok(None);
+                    }
+                    Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        m.ended = true;
+                        return Ok(None);
+                    }
                     Err(SymError::ResetRequired) => {
                         m.decoder.reset();
                         continue;
                     }
                     Err(e) => return Err(e.into()),
                 };
-                if packet.track_id() != m.track {
+                if packet.track_id != m.track {
                     continue;
                 }
                 let decoded = match m.decoder.decode(&packet) {
@@ -204,20 +256,16 @@ impl Source {
                     Err(SymError::DecodeError(_)) => continue,
                     Err(e) => return Err(e.into()),
                 };
-                let spec = *decoded.spec();
                 if decoded.frames() == 0 {
                     continue;
                 }
                 // Some streams change rate or channels mid-way.
-                m.info.rate = spec.rate;
-                let ch = spec.channels.count();
+                let spec = decoded.spec().clone();
+                m.info.rate = spec.rate();
+                let ch = spec.channels().count();
                 m.info.channels = ch as u16;
-                let buf = match &mut m.buf {
-                    Some(b) if b.capacity() >= decoded.capacity() * ch => b,
-                    slot => slot.insert(SampleBuffer::new(decoded.capacity() as u64, spec)),
-                };
-                buf.copy_interleaved_ref(decoded);
-                let mut samples = buf.samples();
+                decoded.copy_to_vec_interleaved(&mut m.buf);
+                let mut samples = &m.buf[..];
                 if m.skip > 0 {
                     let drop = (m.skip as usize).min(samples.len() / ch);
                     samples = &samples[drop * ch..];
@@ -256,45 +304,68 @@ impl Source {
                     if let Source::Media(mut n) = Source::open(reopen(secs)?)? {
                         // Its timestamps count from the track's start (fragmented
                         // MP4) or from this file's: the first packet tells.
-                        let tb = n.format.tracks().iter().find(|t| t.id == n.track).and_then(|t| t.codec_params.time_base);
-                        let first = n.format.next_packet().ok().zip(tb).map(|(p, tb)| {
-                            let t = tb.calc_time(p.ts());
-                            t.seconds as f64 + t.frac
-                        });
+                        let track = n.track;
+                        let tb = n.reader().tracks().iter().find(|t| t.id == track).and_then(|t| t.time_base);
+                        let first = n.reader().next_packet().ok().flatten().zip(tb).and_then(|(p, tb)| tb.calc_time(p.pts)).map(|t| t.as_secs_f64());
                         let absolute = first.is_some_and(|f| n.start > 0.0 && (f - n.start).abs() < 15.0);
                         let target = if absolute { secs } else { (secs - n.start).max(0.0) };
-                        let to = n.format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from(target), track_id: Some(n.track) })?;
-                        log::debug!("reopened at {:.1}s (first packet {:?}s, {}): seek to {target:.1}s landed {} frames short", n.start, first, if absolute { "absolute" } else { "relative" }, to.required_ts.saturating_sub(to.actual_ts));
+                        let to = n.reader().seek(SeekMode::Accurate, SeekTo::Time { time: time(target), track_id: Some(track) })?;
                         n.decoder.reset();
-                        n.skip = to.required_ts.saturating_sub(to.actual_ts);
+                        n.skip = short(&to);
+                        log::debug!("reopened at {:.1}s (first packet {:?}s, {}): seek to {target:.1}s landed {} frames short", n.start, first, if absolute { "absolute" } else { "relative" }, n.skip);
                         n.info = m.info.clone();
                         n.reopen = Some(reopen);
                         *m = n;
                         return Ok(());
                     }
                 }
-                let to = m.format.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from(secs), track_id: Some(m.track) })?;
+                // MP4 and CAF readers can't seek once they've read to the end:
+                // the file is read again from its start first.
+                if std::mem::take(&mut m.ended) {
+                    let mut mss = m.format.take().expect("reader").into_inner();
+                    std::io::Seek::seek(&mut mss, std::io::SeekFrom::Start(0))?;
+                    let mut hint = Hint::new();
+                    if let Some(e) = m.ext.as_deref() {
+                        hint.with_extension(e);
+                    }
+                    m.format = Some(probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())?);
+                }
+                let at = SeekTo::Time { time: time(secs), track_id: Some(m.track) };
+                let to = m.reader().seek(SeekMode::Accurate, at)?;
                 m.decoder.reset();
-                m.skip = to.required_ts.saturating_sub(to.actual_ts);
+                m.skip = short(&to);
                 Ok(())
             }
         }
     }
 }
 
+fn time(secs: f64) -> Time {
+    Time::try_from_secs_f64(secs.max(0.0)).unwrap_or_default()
+}
+
+/// Frames between where a seek landed and where it was asked to go.
+fn short(to: &symphonia::core::formats::SeekedTo) -> u64 {
+    to.required_ts.get().saturating_sub(to.actual_ts.get()).max(0) as u64
+}
+
 /// The track's ReplayGain as a factor, held under its peak so it never
 /// clips. Tag names vary in case (TXXX frames, MP4 freeform atoms), so
 /// they're matched by name as well as by symphonia's standard key.
 fn replay_gain(tags: &[Tag]) -> f32 {
-    let find = |std: StandardTagKey, name: &str| {
+    let find = |peak: bool, name: &str| {
         tags.iter()
-            .find(|t| t.std_key == Some(std) || t.key.to_ascii_lowercase().ends_with(name))
-            .and_then(|t| t.value.to_string().split_whitespace().next()?.parse::<f32>().ok())
+            .find_map(|t| match &t.std {
+                Some(StandardTag::ReplayGainTrackGain(v)) if !peak => Some(v.to_string()),
+                Some(StandardTag::ReplayGainTrackPeak(v)) if peak => Some(v.to_string()),
+                _ => t.raw.key.to_ascii_lowercase().ends_with(name).then(|| t.raw.value.to_string()),
+            })
+            .and_then(|v| v.split_whitespace().next()?.parse::<f32>().ok())
             .filter(|v| v.is_finite())
     };
-    let Some(db) = find(StandardTagKey::ReplayGainTrackGain, "replaygain_track_gain") else { return 1.0 };
+    let Some(db) = find(false, "replaygain_track_gain") else { return 1.0 };
     let gain = 10f32.powf(db.clamp(-24.0, 12.0) / 20.0);
-    match find(StandardTagKey::ReplayGainTrackPeak, "replaygain_track_peak") {
+    match find(true, "replaygain_track_peak") {
         Some(peak) if peak > 0.0 => gain.min(1.0 / peak),
         _ => gain,
     }
@@ -320,10 +391,10 @@ pub fn to_stereo(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use symphonia::core::meta::Value;
+    use symphonia::core::meta::RawTag;
 
     fn tag(key: &str, v: &str) -> Tag {
-        Tag::new(None, key, Value::from(v))
+        Tag::new(RawTag::new(key, v))
     }
 
     #[test]

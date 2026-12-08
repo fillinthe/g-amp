@@ -87,6 +87,9 @@ impl HttpSource {
             "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/aac" => "m4a",
             "audio/flac" | "audio/x-flac" => "flac",
             "audio/ogg" => "ogg",
+            "audio/opus" => "opus",
+            "audio/webm" => "webm",
+            "audio/x-wavpack" | "audio/wavpack" => "wv",
             _ => return None,
         };
         Some(e.to_owned())

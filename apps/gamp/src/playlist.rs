@@ -52,7 +52,7 @@ impl Entry {
     }
 }
 
-pub const AUDIO: &[&str] = &["mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "wav", "aif", "aiff", "alac", "mka", "webm", "caf"];
+pub const AUDIO: &[&str] = &["mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "wav", "aif", "aiff", "alac", "mka", "webm", "caf", "opus", "wv"];
 
 pub fn is_audio(p: &Path) -> bool {
     p.extension().map(|e| AUDIO.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)

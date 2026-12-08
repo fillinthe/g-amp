@@ -43,7 +43,7 @@ pub fn opened(lang: &str) {
 /// Something went wrong: reported only as wording Gamp itself holds (see
 /// `safe`), and each wording once per run, so a list of failing tracks is
 /// one report.
-pub fn problem(message: &str, why: Option<&'static str>) {
+pub fn problem(message: &str, why: Option<String>) {
     static SENT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
     let Some(mut message) = safe(message) else { return };
     if let Some(why) = why {
@@ -92,9 +92,25 @@ pub fn safe(message: &str) -> Option<String> {
     gamp_ui::lang::table(1).contains_key(message).then(|| message.to_string())
 }
 
-/// Why something failed, as one of Gamp's own fixed words, picked from the
-/// error the person saw (which itself is never sent).
-pub fn why(error: &str) -> &'static str {
+/// File types a report may name: fixed words, so nothing from the file
+/// itself (its name, its folder) can go with it.
+const KINDS: &[&str] = &[
+    "mp3", "mp2", "flac", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "aif", "aiff", "alac", "mka", "webm", "caf", "wv", "wma", "asf", "ape", "mpc",
+    "ac3", "dts", "dsf", "dff", "mid", "midi", "amr", "tta", "spx", "ra", "mod", "xm", "it", "s3m",
+];
+
+/// Why something failed, as Gamp's own fixed words, picked from the error
+/// the person saw (which itself is never sent), plus the file's type when
+/// it's a known one: "unsupported format: wma".
+pub fn why(error: &str, kind: Option<&str>) -> String {
+    let reason = reason(error);
+    match kind.and_then(|k| KINDS.iter().find(|w| **w == k)) {
+        Some(k) => format!("{reason}: {k}"),
+        None => reason.to_string(),
+    }
+}
+
+fn reason(error: &str) -> &'static str {
     let e = error.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
     if has(&["no such file", "os error 2)", "not found", "404"]) {
@@ -120,12 +136,14 @@ mod tests {
 
     #[test]
     fn reasons_are_gamps_own_words() {
-        assert_eq!(why("io error: No such file or directory (os error 2)"), "not found");
-        assert_eq!(why("Permission denied (os error 13)"), "no access");
-        assert_eq!(why("unsupported feature: core (probe): no suitable format reader found"), "unsupported format");
-        assert_eq!(why("malformed stream: invalid frame"), "damaged file");
-        assert_eq!(why("error sending request: operation timed out"), "network");
-        assert_eq!(why("Wish You Were Here"), "other");
+        assert_eq!(why("io error: No such file or directory (os error 2)", None), "not found");
+        assert_eq!(why("Permission denied (os error 13)", Some("mp3")), "no access: mp3");
+        assert_eq!(why("unsupported feature: core (probe): no suitable format reader found", Some("wma")), "unsupported format: wma");
+        assert_eq!(why("malformed stream: invalid frame", Some("flac")), "damaged file: flac");
+        assert_eq!(why("error sending request: operation timed out", None), "network");
+        assert_eq!(why("Wish You Were Here", Some("Wish You Were Here")), "other");
+        // A type that isn't a known word (a made-up extension, part of a name) isn't sent.
+        assert_eq!(why("unsupported feature", Some("ann's mix")), "unsupported format");
     }
 
     #[test]

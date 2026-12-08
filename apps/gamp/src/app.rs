@@ -1006,7 +1006,7 @@ impl App {
     }
 
     /// A problem the person saw (English), when reports are on.
-    pub(crate) fn problem(&self, message: &str, why: Option<&'static str>) {
+    pub(crate) fn problem(&self, message: &str, why: Option<String>) {
         if self.stats_told && !self.stats_off {
             crate::stats::problem(message, why);
         }
@@ -1230,6 +1230,11 @@ impl App {
                 AudioEvent::Error { id, message } => {
                     log::warn!("playback: {message}");
                     if self.ids.get(&id) == Some(&self.playlist.current) {
+                        let kind = self.playlist.current().map(|e| match &e.url {
+                            Some(u) if e.path.as_os_str().is_empty() => crate::stream::ext_of(u).unwrap_or_default(),
+                            _ => e.path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default(),
+                        });
+                        self.problem("CAN'T PLAY: {}", Some(crate::stats::why(&message, kind.as_deref())));
                         self.seek_wait = None;
                         // Said even when the next track takes over, so a skip isn't a mystery.
                         // The track Gamp reopened on stays (Play tries it again, at its place).

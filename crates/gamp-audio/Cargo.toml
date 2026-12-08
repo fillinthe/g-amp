@@ -16,5 +16,7 @@ rtrb = "0.4.0"
 rubato = "5.0.1"
 rustfft = "6.4.1"
 # The same decoder version librespot uses, so it's built once.
-symphonia = { version = "0.5", features = ["all-codecs", "all-formats"] }
+symphonia = { version = "0.6", features = ["all-codecs", "all-formats"] }
+symphonia-adapter-libopus = "0.3"
+symphonia-codec-wavpack = "0.1"
 audioadapter-buffers = "5"
