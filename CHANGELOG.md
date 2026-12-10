@@ -2,6 +2,12 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## 0.3.35 (2026-12-10)
+
+One Mac download.
+
+- **One Mac download for every Mac:** Gamp-0.3.35-macOS.dmg runs on Apple silicon and Intel Macs, with a new install window: drag Gamp onto Applications.
+
 ## 0.3.34 (2026-12-07)
 
 More music plays.
