@@ -64,7 +64,7 @@ pub fn newer(theirs: &str, ours: &str) -> bool {
 /// Which release file suits this computer.
 pub fn pick_asset(names: &[String]) -> Option<usize> {
     let want: &[&str] = if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") { &["apple-silicon.dmg", "aarch64.dmg"] } else { &["intel.dmg", "x64.dmg"] }
+        if cfg!(target_arch = "aarch64") { &["macos.dmg", "apple-silicon.dmg", "aarch64.dmg"] } else { &["macos.dmg", "intel.dmg", "x64.dmg"] }
     } else if cfg!(windows) {
         &["setup.exe", ".msi"]
     } else if std::env::var_os("APPIMAGE").is_some() {
@@ -372,6 +372,11 @@ mod tests {
         }
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             assert_eq!(names[i], "Gamp-v0.3.0-macOS-apple-silicon.dmg");
+        }
+        let mut both = names.clone();
+        both.push("Gamp-0.3.0-macOS.dmg".into());
+        if cfg!(target_os = "macos") {
+            assert_eq!(both[pick_asset(&both).unwrap()], "Gamp-0.3.0-macOS.dmg");
         }
         if cfg!(windows) {
             assert_eq!(names[i], "Gamp-v0.3.0-Windows-setup.exe");
