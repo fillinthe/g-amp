@@ -2,7 +2,7 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.36 (2026-12-10)
 
 Audiobooks, podcasts and the classic extras.
 
