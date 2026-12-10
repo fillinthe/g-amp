@@ -253,9 +253,9 @@ Still says "damaged"? That copy is an older download: move it to the Trash and d
 
 ## 0.3.11 (2026-10-22)
 
-![Gamp wearing Winamp5 Classified, with the Skin Museum in the Media Library](https://raw.githubusercontent.com/fillinthe/g-amp/main/assets/screenshot-classified.png)
+![Gamp wearing Winamp5 Classified, with the Skin Museum in the Media Library](https://raw.githubusercontent.com/gworkshopapps/g-amp/main/assets/screenshot-classified.png)
 
-![Gamp wearing Vaporwave](https://raw.githubusercontent.com/fillinthe/g-amp/main/assets/screenshot-skins.png)
+![Gamp wearing Vaporwave](https://raw.githubusercontent.com/gworkshopapps/g-amp/main/assets/screenshot-skins.png)
 
 - **Skin Museum.** Skins › Skin Museum… (Alt+S) opens about 100,000 classic Winamp skins from the [Winamp Skin Museum](https://skins.webamp.org) right in the Media Library: the most popular, or search by name. Double-click one (or Use skin) and Gamp puts it on.
 - **Surprise me** puts on a random favourite from the museum's top 2,000.

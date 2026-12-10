@@ -2271,7 +2271,7 @@ impl App {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
-        format!("https://github.com/fillinthe/g-amp/issues/new?labels=bug&title={}&body={}", enc(&title), enc(&body))
+        format!("https://github.com/gworkshopapps/g-amp/issues/new?labels=bug&title={}&body={}", enc(&title), enc(&body))
     }
 
     #[cfg(test)]
@@ -3140,7 +3140,7 @@ mod tests {
         app.say("CAN'T PLAY: no stream for this track & that");
         assert!(app.main_menu_has("Report a problem… (CAN'T PLAY: no stream for th)"));
         let url = app.report_url();
-        assert!(url.starts_with("https://github.com/fillinthe/g-amp/issues/new?labels=bug&title=CAN%27T%20PLAY"));
+        assert!(url.starts_with("https://github.com/gworkshopapps/g-amp/issues/new?labels=bug&title=CAN%27T%20PLAY"));
         assert!(url.contains(&format!("Gamp%20{}%20on%20", env!("CARGO_PKG_VERSION"))));
         assert!(url.contains("%26%20that") && !url.contains(' '));
     }

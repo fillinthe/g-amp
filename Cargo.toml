@@ -7,7 +7,7 @@ version = "0.3.35"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
-repository = "https://github.com/fillinthe/g-amp"
+repository = "https://github.com/gworkshopapps/g-amp"
 
 [profile.release]
 lto = "thin"

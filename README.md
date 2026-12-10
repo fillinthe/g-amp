@@ -51,7 +51,7 @@ Drive and OneDrive without their desktop apps.
 ## Download
 
 Builds for macOS (Apple silicon and Intel), Windows and Linux are on the
-[Releases](https://github.com/fillinthe/g-amp/releases) page. The Mac app is
+[Releases](https://github.com/gworkshopapps/g-amp/releases) page. The Mac app is
 signed and notarized by Apple: open the `.dmg`, drag **Gamp** into
 **Applications**, and it opens with a double-click. On Windows, if SmartScreen
 appears, choose More info › Run anyway. Gamp checks for new versions when it opens and every few hours,

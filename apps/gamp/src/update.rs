@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use crate::app::App;
 
-const API: &str = "https://api.github.com/repos/fillinthe/g-amp/releases/latest";
-const RELEASES: &str = "https://github.com/fillinthe/g-amp/releases/latest";
+const API: &str = "https://api.github.com/repos/gworkshopapps/g-amp/releases/latest";
+const RELEASES: &str = "https://github.com/gworkshopapps/g-amp/releases/latest";
 /// How often a running Gamp asks again.
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// Left in the data folder while an update installs; the next start reads it.
