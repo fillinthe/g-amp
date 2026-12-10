@@ -369,3 +369,37 @@ Got it	Begrepen
 Turn off	Uitzetten
 Help improve Gamp: send usage and problem reports	Help Gamp verbeteren: gebruiks- en probleemmeldingen versturen
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp vergeet alles op deze computer: instellingen, aanmeldingen, afspeellijsten en skins, en sluit dan af. Dit kan niet ongedaan worden gemaakt.
+ListenBrainz: {}	ListenBrainz: {}
+Last.fm: {}	Last.fm: {}
+Approve Gamp on the Last.fm page, then press Finish sign-in.	Geef Gamp toestemming op de Last.fm-pagina en druk daarna op Aanmelden voltooien.
+ListenBrainz: signed in as {}	ListenBrainz: aangemeld als {}
+Last.fm: signed in as {}	Last.fm: aangemeld als {}
+{} seconds	{} seconden
+Level {} dB	Niveau {} dB
+CROSSFADE: OFF	OVERVLOEIEN: UIT
+SPEED: {}X	SNELHEID: {}X
+CROSSFADE: {} SECONDS	OVERVLOEIEN: {} SECONDEN
+REPLAYGAIN LEVEL: {} DB	REPLAYGAIN-NIVEAU: {} DB
+REPLAYGAIN: OFF	REPLAYGAIN: UIT
+REPLAYGAIN: TRACK	REPLAYGAIN: NUMMER
+REPLAYGAIN: ALBUM	REPLAYGAIN: ALBUM
+Crossfade	Overvloeien
+ReplayGain	ReplayGain
+Back 30 seconds	30 seconden terug
+Forward 30 seconds	30 seconden vooruit
+Speed (podcasts and audiobooks)	Snelheid (podcasts en luisterboeken)
+Show what's playing in Discord	In Discord tonen wat er speelt
+Audiobooks	Luisterboeken
+Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.	Luisterboeken staan hier: .m4b-bestanden en boeken in een map met de naam Audiobooks of met het genre Audiobook.
+Scrobbling	Scrobbelen
+Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).	Stuur wat je luistert naar ListenBrainz of Last.fm (alleen muziek: geen radio, podcasts of luisterboeken).
+ListenBrainz user token	ListenBrainz-gebruikerstoken
+Finish sign-in	Aanmelden voltooien
+Start again	Opnieuw beginnen
+Connect Last.fm	Last.fm koppelen
+Connect	Koppelen
+Paste your ListenBrainz user token first.	Plak eerst je ListenBrainz-gebruikerstoken.
+ListenBrainz didn't accept that token.	ListenBrainz accepteerde dat token niet.
+Sign in to Last.fm again.	Meld je opnieuw aan bij Last.fm.
+Approve Gamp on the Last.fm page first, then try again.	Geef Gamp eerst toestemming op de Last.fm-pagina en probeer het dan opnieuw.
+Last.fm isn't available in this build of Gamp.	Last.fm is niet beschikbaar in deze versie van Gamp.

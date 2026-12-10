@@ -154,3 +154,66 @@ fn seek_and_unqueue_act_on_the_heard_track() {
     assert_eq!(p.status().state, State::Stopped);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn crossfade_starts_the_next_track_early() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-xfade-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    tone(&a, 4.0, 44100, 440.0);
+    tone(&b, 4.0, 44100, 660.0);
+    // The last place heard in `a` before `b` takes over.
+    let switch_at = |secs: f32| {
+        let p = Player::new(OutputKind::Null).unwrap();
+        p.set_crossfade(secs);
+        let first = p.load(Input::file(&a).unwrap(), true);
+        p.queue(Input::file(&b).unwrap());
+        let (mut last, deadline) = (0.0, Instant::now() + Duration::from_secs(60));
+        loop {
+            let s = p.status();
+            match s.track {
+                Some(id) if id == first => last = s.position,
+                Some(_) => return last,
+                None => {}
+            }
+            assert!(Instant::now() < deadline, "the next track never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let gapless = switch_at(0.0);
+    assert!(gapless > 3.8, "{gapless}");
+    let faded = switch_at(1.0);
+    assert!((2.8..3.3).contains(&faded), "{faded}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn speed_plays_faster_and_keeps_the_place() {
+    let dir = std::env::temp_dir().join(format!("gamp-audio-speed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    tone(&a, 3.0, 44100, 440.0);
+    let play = |speed: f32| {
+        let p = Player::new(OutputKind::Null).unwrap();
+        p.set_next_speed(speed);
+        p.load(Input::file(&a).unwrap(), true);
+        wait_for(&p, 15.0, |e| matches!(e, Event::Started { .. }));
+        let t = Instant::now();
+        wait_for(&p, 60.0, |e| matches!(e, Event::Finished { .. }));
+        t.elapsed().as_secs_f32()
+    };
+    let (normal, fast) = (play(1.0), play(2.0));
+    let ratio = fast / normal;
+    assert!((0.4..0.65).contains(&ratio), "{normal} s at 1x, {fast} s at 2x");
+    // Changing speed while playing keeps the place.
+    let p = Player::new(OutputKind::Null).unwrap();
+    p.load(Input::file(&a).unwrap(), true);
+    wait_for(&p, 15.0, |e| matches!(e, Event::Started { .. }));
+    std::thread::sleep(Duration::from_millis(800));
+    let before = p.status().position;
+    p.set_speed(1.5);
+    std::thread::sleep(Duration::from_millis(100));
+    let after = p.status().position;
+    assert!(after >= before - 0.05 && after < before + 0.6, "{before} -> {after}");
+    std::fs::remove_dir_all(&dir).ok();
+}

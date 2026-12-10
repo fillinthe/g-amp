@@ -22,6 +22,8 @@ pub struct Shared {
     pub rate: AtomicU32,
     /// New EQ settings for the output to take up.
     pub eq: std::sync::Mutex<Option<crate::EqSettings>>,
+    /// Crossfade length, read by the decoder.
+    pub crossfade_ms: AtomicU32,
 }
 
 impl Shared {
@@ -35,6 +37,7 @@ impl Shared {
             underruns: AtomicU64::new(0),
             rate: AtomicU32::new(48000),
             eq: std::sync::Mutex::new(None),
+            crossfade_ms: AtomicU32::new(0),
         }
     }
     pub fn volume(&self) -> f32 {

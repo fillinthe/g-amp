@@ -100,6 +100,7 @@ impl Default for LibState {
             ("folder_path", "Or type a path", false),
             ("share", "smb://diskstation/music", false),
             ("sc_profile", "Your profile: soundcloud.com/you", false),
+            ("lb_token", "ListenBrainz user token", true),
         ] {
             fields.insert(id.to_owned(), Field { placeholder: ph.into(), password: pw, ..Default::default() });
         }
@@ -477,7 +478,11 @@ impl App {
                     .map(|(c, _)| match c.as_str() {
                         "Artist" | "Genre" => i.artist.clone(),
                         "Album" | "Format" | "File" => i.album.clone(),
-                        "Length" => i.duration.map(clock).unwrap_or_default(),
+                        // Started and left part way: the time still to go.
+                        "Length" => match (i.duration, place_key(i).and_then(|k| self.places.place(k))) {
+                            (Some(d), Some(at)) if at < d => format!("-{}", clock(d - at)),
+                            (d, _) => d.map(clock).unwrap_or_default(),
+                        },
                         "Items" => i.count.map(|n| n.to_string()).unwrap_or_default(),
                         "Posted" => i.date.clone(),
                         "Plays" => i.plays.map(count).unwrap_or_default(),
@@ -485,7 +490,9 @@ impl App {
                         _ => i.title.clone(),
                     })
                     .collect();
-                Row { cells, folder: i.kind == "folder", dim: is_preview(i) || i.info == gamp_core::soundcloud_web::PROTECTED, tip: i.info.clone() }
+                // Heard to the end (an episode, a book): dimmed.
+                let played = place_key(i).is_some_and(|k| self.places.is_played(k));
+                Row { cells, folder: i.kind == "folder", dim: played || is_preview(i) || i.info == gamp_core::soundcloud_web::PROTECTED, tip: i.info.clone() }
             })
             .collect();
         let t = &mut self.lib.view.table;
@@ -686,18 +693,28 @@ impl App {
 
     /// Puts tracks in the playlist (replacing it, or at the end).
     pub fn lib_send(&mut self, items: Vec<Item>, enqueue: bool) {
+        let books = matches!(&self.lib.page, Page::List { sid, node, .. } if sid == "local" && node == "books");
         let entries: Vec<Entry> = items
             .into_iter()
             .filter(is_playable)
             .filter(|i| i.info != gamp_core::soundcloud_web::PROTECTED)
-            .filter_map(|i| {
+            .flat_map(|i| {
                 // A loose file favorited from the playlist.
-                let Some(url) = i.url.clone() else { return i.id.strip_prefix("file\u{1f}").map(|p| Entry::read(std::path::Path::new(p))) };
+                let Some(url) = i.url.clone() else { return i.id.strip_prefix("file\u{1f}").map(|p| Entry::read(std::path::Path::new(p))).into_iter().collect() };
+                // An audiobook of this computer's library plays as a file: it opens in chapters.
+                let path = std::path::Path::new(&i.info);
+                if url.starts_with("/media/local/") && (books || gamp_core::catalog::is_book(path, "")) && path.is_file() {
+                    let mut parts = crate::longform::entries(path);
+                    parts.iter_mut().for_each(|e| e.spoken = true);
+                    return parts;
+                }
                 // A station shows by its name alone, as SHOUTcast did.
                 let artist = if i.live { String::new() } else { i.artist.clone() };
                 // A SoundCloud preview stops after 30 seconds: say so where it plays.
                 let (title, secs) = if is_preview(&i) { (tf("{} (preview)", &[&i.title]), Some(30.0)) } else { (i.title.clone(), i.duration) };
-                Some(Entry::remote(url, title, artist, secs, i.live))
+                let mut e = Entry::remote(url, title, artist, secs, i.live);
+                e.spoken = e.url.as_deref().is_some_and(crate::longform::spoken_url);
+                vec![e]
             })
             .take(5000)
             .collect();
@@ -1029,6 +1046,7 @@ impl App {
             "folder_path" => self.lib_form_action("folder:path"),
             "share" => self.lib_form_action("share:connect"),
             "sc_profile" => self.lib_form_action("sc:save"),
+            "lb_token" => self.lib_form_action("lb:save"),
             _ => {}
         }
     }
@@ -1132,6 +1150,23 @@ impl App {
 
         f.push(W::Heading("Internet radio, podcasts, the Internet Archive and Audius".into()));
         f.push(W::Text("Nothing to set up: they're under Internet. Paste any stream address into Internet Radio › Search to play it.".into()));
+        f.push(W::Heading("Scrobbling".into()));
+        f.push(W::Text("Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).".into()));
+        let a = self.social.accounts.clone();
+        match &a.listenbrainz {
+            Some((_, user)) => f.push(W::Item { id: "lb:off".into(), label: tf("ListenBrainz: {}", &[user]), button: "Disconnect".into() }),
+            None => f.push(W::Row(vec![self.field("lb_token"), W::button("lb:save", "Connect")])),
+        }
+        if gamp_core::scrobble::lastfm_available() {
+            match (&a.lastfm, &a.lastfm_token) {
+                (Some((_, user)), _) => f.push(W::Item { id: "lfm:off".into(), label: tf("Last.fm: {}", &[user]), button: "Disconnect".into() }),
+                (None, Some(_)) => f.push(W::Row(vec![W::button("lfm:finish", "Finish sign-in"), W::button("lfm:connect", "Start again")])),
+                (None, None) => f.push(W::Row(vec![W::button("lfm:connect", "Connect Last.fm")])),
+            }
+        }
+        if !self.social.status.is_empty() {
+            f.push(W::Text(self.social.status.clone()));
+        }
         f.push(W::Heading("Skins".into()));
         f.push(W::Text("Drop any classic Winamp .wsz skin on the player, or right-click › Skins.".into()));
         self.lib.view.form = Some(f);
@@ -1139,6 +1174,9 @@ impl App {
     }
 
     fn lib_form_action(&mut self, id: &str) {
+        if self.social_action(id) {
+            return;
+        }
         let Some(b) = &self.backend else { return };
         let folders: Vec<String> = self.lib.config["folders"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
         match id {
@@ -1406,5 +1444,65 @@ fn count(n: u64) -> String {
         0..=999 => n.to_string(),
         1_000..=999_999 => short(n as f64 / 1e3, "K"),
         _ => short(n as f64 / 1e6, "M"),
+    }
+}
+
+impl App {
+    /// Scrobbling's buttons in Settings (true: it was one of them).
+    fn social_action(&mut self, id: &str) -> bool {
+        use crate::social::Outcome;
+        match id {
+            "lb:save" => {
+                let token = self.value("lb_token").trim().to_owned();
+                if !token.is_empty() && !self.social.busy() {
+                    self.social.status = t("Connecting…").into();
+                    self.social.start(move || Outcome::ListenBrainz(gamp_core::scrobble::listenbrainz_check(&token).map(|user| (token, user))));
+                }
+            }
+            "lb:off" => {
+                self.social.accounts.listenbrainz = None;
+                self.social.status.clear();
+                self.social.save();
+            }
+            "lfm:connect" if !self.social.busy() => {
+                self.social.status = t("Connecting…").into();
+                self.social.start(|| Outcome::LastFmStarted(gamp_core::scrobble::lastfm_start()));
+            }
+            "lfm:finish" if !self.social.busy() => {
+                if let Some(token) = self.social.accounts.lastfm_token.clone() {
+                    self.social.status = t("Connecting…").into();
+                    self.social.start(move || Outcome::LastFm(gamp_core::scrobble::lastfm_finish(&token)));
+                }
+            }
+            "lfm:off" => {
+                (self.social.accounts.lastfm, self.social.accounts.lastfm_token) = (None, None);
+                self.social.status.clear();
+                self.social.save();
+            }
+            "lfm:connect" | "lfm:finish" => {}
+            _ => return false,
+        }
+        self.lib_form();
+        true
+    }
+
+    /// A sign-in that finished: Settings shows how it went.
+    pub(crate) fn social_poll(&mut self) {
+        if let Some(open) = self.social.poll() {
+            if let Some(url) = open {
+                crate::backend::open_in_browser(&url);
+            }
+            if matches!(self.lib.page, Page::Settings) {
+                self.lib_form();
+            }
+        }
+    }
+}
+
+/// What a library row's place is kept under: a local file's path, else its address.
+fn place_key(i: &Item) -> Option<&str> {
+    match i.url.as_deref() {
+        Some(u) if u.starts_with("/media/local/") => Some(i.info.as_str()),
+        u => u,
     }
 }

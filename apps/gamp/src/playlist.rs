@@ -13,6 +13,13 @@ pub struct Entry {
     pub artist: String,
     pub title: String,
     pub duration: Option<f64>,
+    /// Part of a file (a CUE track, a chapter): from `start` seconds to
+    /// `end` (none: the file's end). `duration` is the part's length.
+    pub start: f64,
+    pub end: Option<f64>,
+    /// Spoken word (an audiobook, a podcast): plays at the spoken speed,
+    /// never crossfades, and keeps its place.
+    pub spoken: bool,
 }
 
 impl Entry {
@@ -43,7 +50,18 @@ impl Entry {
 
     /// The same track (for keeping a place in the queue).
     pub fn key(&self) -> String {
+        let file = self.file_key();
+        if self.start > 0.0 || self.end.is_some() { format!("{file}#{:.2}", self.start) } else { file }
+    }
+
+    /// The file or stream itself, whichever part of it this is.
+    pub fn file_key(&self) -> String {
         self.url.clone().unwrap_or_else(|| self.path.to_string_lossy().into_owned())
+    }
+
+    /// The next part of the same file, straight after this one.
+    pub fn runs_into(&self, next: &Entry) -> bool {
+        self.end.is_some_and(|end| (next.start - end).abs() < 0.01) && next.path == self.path && next.url == self.url
     }
 
     /// "Artist - Title", or just the title.
@@ -52,13 +70,18 @@ impl Entry {
     }
 }
 
-pub const AUDIO: &[&str] = &["mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "wav", "aif", "aiff", "alac", "mka", "webm", "caf", "opus", "wv"];
+pub const AUDIO: &[&str] = &["mp3", "flac", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "wav", "aif", "aiff", "alac", "mka", "webm", "caf", "opus", "wv"];
 
 pub fn is_audio(p: &Path) -> bool {
     p.extension().map(|e| AUDIO.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
 }
 
-/// Files, and every audio file inside folders, in name order.
+fn is_cue(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+}
+
+/// Files, and every audio file inside folders, in name order. A folder's
+/// CUE sheet stands for the files it splits into tracks.
 pub fn expand(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for p in paths {
@@ -66,8 +89,10 @@ pub fn expand(paths: &[PathBuf]) -> Vec<PathBuf> {
             let mut inner: Vec<PathBuf> = std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
             inner.sort_by_key(|p| p.to_string_lossy().to_lowercase());
             inner.retain(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
+            let split: std::collections::HashSet<PathBuf> = inner.iter().filter(|p| is_cue(p)).flat_map(|c| gamp_core::cue::read(c).unwrap_or_default()).map(|t| t.file).collect();
+            inner.retain(|p| !split.contains(p));
             out.extend(expand(&inner));
-        } else if is_audio(p) {
+        } else if is_audio(p) || is_cue(p) {
             out.push(p.clone());
         }
     }
@@ -81,6 +106,8 @@ pub enum Listed {
     File(PathBuf),
     /// A stream or web address, with what the playlist says about it.
     Link { url: String, title: String, duration: Option<f64> },
+    /// Part of a file (Gamp's own `#EXTGAMP-PART:start,end` line before it).
+    Part { path: PathBuf, start: f64, end: Option<f64> },
 }
 
 /// The playlist files Gamp opens.
@@ -177,13 +204,21 @@ fn parse_m3u(text: &str, base: &Path) -> Vec<Listed> {
     let mut out = Vec::new();
     let mut title = String::new();
     let mut duration = None;
+    let mut part: Option<(f64, Option<f64>)> = None;
     for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if let Some(info) = l.strip_prefix("#EXTINF:") {
             let (secs, name) = info.split_once(',').unwrap_or((info, ""));
             duration = secs.trim().parse::<f64>().ok().filter(|d| *d > 0.0);
             title = name.trim().to_owned();
+        } else if let Some(range) = l.strip_prefix("#EXTGAMP-PART:") {
+            let (a, b) = range.split_once(',').unwrap_or((range, ""));
+            part = a.trim().parse::<f64>().ok().map(|a| (a, b.trim().parse::<f64>().ok()));
         } else if !l.starts_with('#') {
-            out.extend(listed(l, base, std::mem::take(&mut title), duration.take()));
+            let item = listed(l, base, std::mem::take(&mut title), duration.take());
+            out.extend(match (item, part.take()) {
+                (Some(Listed::File(path)), Some((start, end))) => Some(Listed::Part { path, start, end }),
+                (item, _) => item,
+            });
         }
     }
     out

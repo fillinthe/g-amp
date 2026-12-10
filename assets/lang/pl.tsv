@@ -369,3 +369,37 @@ Got it	Rozumiem
 Turn off	Wyłącz
 Help improve Gamp: send usage and problem reports	Pomóż ulepszać Gamp: wysyłaj raporty użycia i problemów
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp zapomni wszystko na tym komputerze: ustawienia, logowania, playlisty i skórki, a potem się zamknie. Tego nie da się cofnąć.
+ListenBrainz: {}	ListenBrainz: {}
+Last.fm: {}	Last.fm: {}
+Approve Gamp on the Last.fm page, then press Finish sign-in.	Zatwierdź Gamp na stronie Last.fm, a potem naciśnij Dokończ logowanie.
+ListenBrainz: signed in as {}	ListenBrainz: zalogowano jako {}
+Last.fm: signed in as {}	Last.fm: zalogowano jako {}
+{} seconds	{} s
+Level {} dB	Poziom {} dB
+CROSSFADE: OFF	PRZENIKANIE: WYL
+SPEED: {}X	TEMPO: {}X
+CROSSFADE: {} SECONDS	PRZENIKANIE: {} S
+REPLAYGAIN LEVEL: {} DB	POZIOM REPLAYGAIN: {} DB
+REPLAYGAIN: OFF	REPLAYGAIN: WYL
+REPLAYGAIN: TRACK	REPLAYGAIN: UTWOR
+REPLAYGAIN: ALBUM	REPLAYGAIN: ALBUM
+Crossfade	Przenikanie
+ReplayGain	ReplayGain
+Back 30 seconds	30 sekund wstecz
+Forward 30 seconds	30 sekund do przodu
+Speed (podcasts and audiobooks)	Tempo (podcasty i audiobooki)
+Show what's playing in Discord	Pokazuj w Discordzie, co gra
+Audiobooks	Audiobooki
+Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.	Tu pojawiają się audiobooki: pliki .m4b oraz książki w folderze o nazwie Audiobooks lub z gatunkiem Audiobook.
+Scrobbling	Scrobblowanie
+Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).	Wysyłaj to, czego słuchasz, do ListenBrainz lub Last.fm (tylko muzyka: bez radia, podcastów i audiobooków).
+ListenBrainz user token	Token użytkownika ListenBrainz
+Finish sign-in	Dokończ logowanie
+Start again	Zacznij od nowa
+Connect Last.fm	Połącz Last.fm
+Connect	Połącz
+Paste your ListenBrainz user token first.	Najpierw wklej swój token użytkownika ListenBrainz.
+ListenBrainz didn't accept that token.	ListenBrainz nie przyjął tego tokenu.
+Sign in to Last.fm again.	Zaloguj się ponownie do Last.fm.
+Approve Gamp on the Last.fm page first, then try again.	Najpierw zatwierdź Gamp na stronie Last.fm, a potem spróbuj ponownie.
+Last.fm isn't available in this build of Gamp.	Last.fm nie jest dostępny w tej wersji Gamp.

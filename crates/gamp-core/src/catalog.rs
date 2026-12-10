@@ -23,7 +23,7 @@ pub struct Source {
 }
 
 pub async fn sources() -> Vec<Source> {
-    let mut out = vec![Source { id: "local".into(), name: "Local Media".into(), group: "local".into(), roots: vec![("audio".into(), "Audio".into())], search: false, needs_setup: false }];
+    let mut out = vec![Source { id: "local".into(), name: "Local Media".into(), group: "local".into(), roots: vec![("audio".into(), "Audio".into()), ("books".into(), "Audiobooks".into())], search: false, needs_setup: false }];
     for v in sources::list().await.as_array().cloned().unwrap_or_default() {
         out.push(Source {
             id: s(&v["id"]),
@@ -68,9 +68,19 @@ pub async fn sources() -> Vec<Source> {
     out
 }
 
-fn local_items() -> impl std::future::Future<Output = Vec<Item>> {
-    async {
+/// An audiobook: an .m4b, tagged as one, or kept in an Audiobooks folder.
+pub fn is_book(path: &std::path::Path, genre: &str) -> bool {
+    let path = path.to_string_lossy().to_lowercase().replace('\\', "/");
+    path.ends_with(".m4b") || path.contains("/audiobooks/") || path.contains("/audio books/") || matches!(genre.to_lowercase().as_str(), "audiobook" | "audiobooks" | "audio book" | "spoken word" | "spoken")
+}
+
+/// The library's tracks; `books`: only audiobooks, or none of them.
+fn local_items(books: Option<bool>) -> impl std::future::Future<Output = Vec<Item>> {
+    async move {
         let mut tracks = library::list().await;
+        if let Some(want) = books {
+            tracks.retain(|t| is_book(&t.path, &t.genre) == want);
+        }
         tracks.sort_by(|a, b| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()).then(a.album.cmp(&b.album)).then(a.track_no.cmp(&b.track_no)));
         tracks
             .into_iter()
@@ -105,7 +115,8 @@ fn sp_track(t: &Value) -> Option<Item> {
 
 pub async fn browse(sid: &str, node: &str) -> Result<Listing, ApiError> {
     match sid {
-        "local" => Ok(Listing::of(local_items().await).hint("Add folders in Settings › Music folders.")),
+        "local" if node == "books" => Ok(Listing::of(local_items(Some(true)).await).hint("Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.")),
+        "local" => Ok(Listing::of(local_items(Some(false)).await).hint("Add folders in Settings › Music folders.")),
         "favorites" => crate::favorites::browse(node).await,
         "soundcloud" => {
             let (kind, arg) = node.split_once(':').unwrap_or((node, ""));
@@ -158,7 +169,7 @@ pub async fn search(sid: &str, q: &str) -> Result<Listing, ApiError> {
         }
         "local" => {
             let q = q.to_lowercase();
-            Ok(Listing::of(local_items().await.into_iter().filter(|i| format!("{} {} {}", i.artist, i.title, i.album).to_lowercase().contains(&q)).collect()))
+            Ok(Listing::of(local_items(None).await.into_iter().filter(|i| format!("{} {} {}", i.artist, i.title, i.album).to_lowercase().contains(&q)).collect()))
         }
         _ => sources::search(sid, q).await,
     }

@@ -54,6 +54,12 @@ pub struct Session {
     pub searches: HashMap<String, Vec<String>>,
     /// The language picked in Options › Language (none: the system's).
     pub lang: Option<String>,
+    /// Spoken word's speed (0: never set, 1).
+    pub speed: f32,
+    pub crossfade: f32,
+    /// ReplayGain: 0 off, 1 track, 2 album; set once (older sessions: track).
+    pub rg_mode: Option<u8>,
+    pub rg_level: f32,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -65,6 +71,9 @@ pub struct SavedEntry {
     pub artist: String,
     pub title: String,
     pub duration: Option<f64>,
+    pub start: f64,
+    pub end: Option<f64>,
+    pub spoken: bool,
 }
 
 fn name(k: Kind) -> &'static str {
@@ -98,6 +107,10 @@ impl App {
             double: self.size == 2.0,
             size: self.size,
             on_top: self.on_top,
+            speed: self.speed,
+            crossfade: self.crossfade,
+            rg_mode: Some(self.rg.0),
+            rg_level: self.rg.1,
             donate_hidden: self.donate_hidden,
             stats_id: if crate::stats::old_gone() { String::new() } else { self.stats_id.clone() },
             stats_told: self.stats_told,
@@ -121,6 +134,9 @@ impl App {
                     artist: e.artist.clone(),
                     title: e.title.clone(),
                     duration: e.duration,
+                    start: e.start,
+                    end: e.end,
+                    spoken: e.spoken,
                 })
                 .collect(),
             current: self.playlist.current,
@@ -176,6 +192,11 @@ impl App {
         self.eq.bands = s.bands;
         self.player.set_eq(gamp_audio::EqSettings { on: s.eq_on, preamp: s.preamp, bands: s.bands });
         self.main.show_remaining = s.time_remaining;
+        self.speed = if s.speed > 0.0 { s.speed.clamp(0.5, 3.0) } else { 1.0 };
+        self.crossfade = s.crossfade.clamp(0.0, 12.0);
+        self.player.set_crossfade(self.crossfade);
+        self.rg = (s.rg_mode.unwrap_or(1).min(2), s.rg_level.clamp(-15.0, 15.0));
+        gamp_audio::set_replay_gain(self.rg.0, self.rg.1);
         self.lib.recent = s.searches.clone();
         self.set_lang(s.lang.clone());
         self.main.vis_mode = match s.vis_mode {
@@ -202,7 +223,17 @@ impl App {
             .tracks
             .iter()
             .filter(|t| t.url.is_some() || t.path.as_ref().is_some_and(|p| p.exists()))
-            .map(|t| Entry { path: t.path.clone().unwrap_or_default(), url: t.url.clone(), live: t.live, artist: t.artist.clone(), title: t.title.clone(), duration: t.duration })
+            .map(|t| Entry {
+                path: t.path.clone().unwrap_or_default(),
+                url: t.url.clone(),
+                live: t.live,
+                artist: t.artist.clone(),
+                title: t.title.clone(),
+                duration: t.duration,
+                start: t.start,
+                end: t.end,
+                spoken: t.spoken || t.url.as_deref().is_some_and(crate::longform::spoken_url),
+            })
             .collect();
         if !entries.is_empty() {
             self.playlist.set(entries);

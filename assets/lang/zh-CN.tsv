@@ -369,3 +369,37 @@ Got it	知道了
 Turn off	关闭
 Help improve Gamp: send usage and problem reports	帮助改进 Gamp:发送使用情况和问题报告
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp 将清除这台电脑上的一切：设置、登录、播放列表和皮肤，然后关闭。此操作无法撤销。
+ListenBrainz: {}	ListenBrainz：{}
+Last.fm: {}	Last.fm：{}
+Approve Gamp on the Last.fm page, then press Finish sign-in.	请在 Last.fm 页面上批准 Gamp，然后点“完成登录”。
+ListenBrainz: signed in as {}	ListenBrainz：已登录为 {}
+Last.fm: signed in as {}	Last.fm：已登录为 {}
+{} seconds	{} 秒
+Level {} dB	电平 {} dB
+CROSSFADE: OFF	CROSSFADE: OFF
+SPEED: {}X	SPEED: {}X
+CROSSFADE: {} SECONDS	CROSSFADE: {} SECONDS
+REPLAYGAIN LEVEL: {} DB	REPLAYGAIN LEVEL: {} DB
+REPLAYGAIN: OFF	REPLAYGAIN: OFF
+REPLAYGAIN: TRACK	REPLAYGAIN: TRACK
+REPLAYGAIN: ALBUM	REPLAYGAIN: ALBUM
+Crossfade	交叉淡入淡出
+ReplayGain	回放增益
+Back 30 seconds	后退 30 秒
+Forward 30 seconds	前进 30 秒
+Speed (podcasts and audiobooks)	播放速度（播客和有声书）
+Show what's playing in Discord	在 Discord 中显示正在播放的内容
+Audiobooks	有声书
+Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.	有声书显示在这里：.m4b 文件，以及放在名为 Audiobooks 的文件夹中或流派为 Audiobook 的书。
+Scrobbling	Scrobble
+Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).	把你听的音乐发送到 ListenBrainz 或 Last.fm（仅音乐：不含电台、播客和有声书）。
+ListenBrainz user token	ListenBrainz 用户令牌
+Finish sign-in	完成登录
+Start again	重新开始
+Connect Last.fm	连接 Last.fm
+Connect	连接
+Paste your ListenBrainz user token first.	请先粘贴你的 ListenBrainz 用户令牌。
+ListenBrainz didn't accept that token.	ListenBrainz 不接受这个令牌。
+Sign in to Last.fm again.	请重新登录 Last.fm。
+Approve Gamp on the Last.fm page first, then try again.	请先在 Last.fm 页面上批准 Gamp，然后再试一次。
+Last.fm isn't available in this build of Gamp.	此版本的 Gamp 无法使用 Last.fm。

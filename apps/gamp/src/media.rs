@@ -64,8 +64,7 @@ impl App {
                 MediaControlEvent::Seek(SeekDirection::Backward) => self.menu_action("play:back", None),
                 MediaControlEvent::SeekBy(dir, d) => {
                     let s = d.as_secs_f64() * if matches!(dir, SeekDirection::Forward) { 1.0 } else { -1.0 };
-                    let at = self.player.status().position;
-                    self.seek((at + s).max(0.0));
+                    self.seek((self.main.elapsed + s).max(0.0));
                 }
                 MediaControlEvent::SetPosition(MediaPosition(p)) => self.seek(p.as_secs_f64()),
                 MediaControlEvent::SetVolume(v) => self.player.set_volume(v as f32),
@@ -84,12 +83,13 @@ impl App {
         // Metadata when the song changes; position now and then.
         if m.shown.0 != title {
             if let Some(e) = &entry {
+                let cover = cover(e);
                 let _ = m.controls.set_metadata(MediaMetadata {
                     title: Some(&e.title),
                     artist: (!e.artist.is_empty()).then_some(e.artist.as_str()),
                     album: None,
                     duration: e.duration.map(Duration::from_secs_f64),
-                    cover_url: None,
+                    cover_url: cover.as_deref(),
                 });
             }
         }
@@ -112,5 +112,86 @@ impl App {
             gamp_audio::State::Paused => self.player.play(),
             gamp_audio::State::Stopped => self.menu_action("play:play", None),
         }
+    }
+}
+
+/// The cover for Now Playing, as a file:// address: the file's own
+/// picture (saved once to the data folder), else a cover.jpg-style file
+/// beside it.
+// ponytail: local files only; network tracks show none until their sources pass a cover along.
+fn cover(e: &crate::playlist::Entry) -> Option<String> {
+    use lofty::prelude::*;
+    if e.url.is_some() || e.path.as_os_str().is_empty() {
+        return None;
+    }
+    let dir = crate::app::data_dir().join("covers");
+    let name = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        e.path.hash(&mut h);
+        format!("{:016x}", h.finish())
+    };
+    for ext in ["jpg", "png"] {
+        let p = dir.join(format!("{name}.{ext}"));
+        if p.exists() {
+            return Some(file_url(&p));
+        }
+    }
+    let embedded = lofty::read_from_path(&e.path).ok().and_then(|f| {
+        let tag = f.primary_tag().or_else(|| f.first_tag())?;
+        let pic = tag.pictures().iter().find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront).or_else(|| tag.pictures().first())?;
+        let ext = if pic.mime_type() == Some(&lofty::picture::MimeType::Png) { "png" } else { "jpg" };
+        Some((pic.data().to_vec(), ext))
+    });
+    if let Some((data, ext)) = embedded {
+        let _ = std::fs::create_dir_all(&dir);
+        // ponytail: the folder keeps every cover shown; pruned to the newest 200 here.
+        prune(&dir, 200);
+        let p = dir.join(format!("{name}.{ext}"));
+        if std::fs::write(&p, data).is_ok() {
+            return Some(file_url(&p));
+        }
+    }
+    let folder = e.path.parent()?;
+    ["cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png", "albumart.jpg", "Cover.jpg", "Folder.jpg"].iter().map(|n| folder.join(n)).find(|p| p.exists()).map(|p| file_url(&p))
+}
+
+fn file_url(p: &std::path::Path) -> String {
+    url_from_path(p)
+}
+
+fn url_from_path(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = if s.starts_with('/') { s } else { format!("/{s}") };
+    format!("file://{}", urlencoding_path(&s))
+}
+
+fn urlencoding_path(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn prune(dir: &std::path::Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort();
+    for (_, p) in &files[..files.len() - keep] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn cover_addresses_are_file_urls() {
+        assert_eq!(super::url_from_path(std::path::Path::new("/Users/a b/c#1.jpg")), "file:///Users/a%20b/c%231.jpg");
+        assert_eq!(super::url_from_path(std::path::Path::new(r"C:\Music\x.png")), "file:///C:/Music/x.png");
     }
 }

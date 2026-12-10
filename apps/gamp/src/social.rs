@@ -1,0 +1,180 @@
+//! Scrobbling (ListenBrainz, Last.fm) and Discord's "Listening to": what
+//! plays is passed on as it plays. Sign-ins are kept in the data folder.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use gamp_core::scrobble::{Scrobbler, Service, Track};
+use serde::{Deserialize, Serialize};
+
+use crate::playlist::Entry;
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct Accounts {
+    pub listenbrainz: Option<(String, String)>,
+    pub lastfm: Option<(String, String)>,
+    /// A Last.fm sign-in started in the browser, to finish.
+    pub lastfm_token: Option<String>,
+    pub discord: bool,
+}
+
+pub struct Social {
+    pub accounts: Accounts,
+    file: PathBuf,
+    scrobbler: Scrobbler,
+    presence: Option<gamp_core::discord::Presence>,
+    /// The row being listened to: its key, when it began (unix), seconds
+    /// heard, whether it was passed on, and the last tick.
+    now: Option<(String, i64, f64, bool, Instant)>,
+    track: Track,
+    /// A sign-in on its way (they wait on the network).
+    pending: Option<mpsc::Receiver<Outcome>>,
+    /// What the last sign-in said, for Settings.
+    pub status: String,
+}
+
+/// How a sign-in went.
+pub enum Outcome {
+    ListenBrainz(anyhow::Result<(String, String)>),
+    /// The token, and the page to approve Gamp on.
+    LastFmStarted(anyhow::Result<(String, String)>),
+    LastFm(anyhow::Result<(String, String)>),
+}
+
+impl Social {
+    pub fn new(dir: &Path) -> Social {
+        let file = dir.join("accounts.json");
+        let accounts: Accounts = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut s = Social { accounts, file, scrobbler: Scrobbler::new(dir), presence: None, now: None, track: Track::default(), pending: None, status: String::new() };
+        s.apply();
+        s
+    }
+
+    fn apply(&mut self) {
+        let mut services = Vec::new();
+        if let Some((token, _)) = &self.accounts.listenbrainz {
+            services.push(Service::ListenBrainz { token: token.clone() });
+        }
+        if let Some((key, _)) = &self.accounts.lastfm {
+            services.push(Service::LastFm { session_key: key.clone() });
+        }
+        self.scrobbler.set_services(services);
+        let want = self.accounts.discord && gamp_core::discord::available();
+        if want && self.presence.is_none() {
+            self.presence = Some(gamp_core::discord::Presence::new());
+        } else if !want {
+            if let Some(p) = self.presence.take() {
+                p.clear();
+            }
+        }
+    }
+
+    pub fn save(&mut self) {
+        self.apply();
+        if let Ok(b) = serde_json::to_vec(&self.accounts) {
+            let _ = std::fs::write(&self.file, b);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+
+    /// Starts a sign-in in the background (`poll` takes its answer).
+    pub fn start(&mut self, job: impl FnOnce() -> Outcome + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.pending = Some(rx);
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// A finished sign-in: saved, and a page to open if there's one.
+    pub fn poll(&mut self) -> Option<Option<String>> {
+        let outcome = self.pending.as_ref()?.try_recv().ok()?;
+        self.pending = None;
+        let mut open = None;
+        match outcome {
+            Outcome::ListenBrainz(Ok((token, user))) => {
+                self.status = gamp_ui::lang::tf("ListenBrainz: signed in as {}", &[&user]);
+                self.accounts.listenbrainz = Some((token, user));
+            }
+            Outcome::LastFmStarted(Ok((token, url))) => {
+                self.status = gamp_ui::lang::t("Approve Gamp on the Last.fm page, then press Finish sign-in.").to_string();
+                self.accounts.lastfm_token = Some(token);
+                open = Some(url);
+            }
+            Outcome::LastFm(Ok((key, user))) => {
+                self.status = gamp_ui::lang::tf("Last.fm: signed in as {}", &[&user]);
+                self.accounts.lastfm = Some((key, user));
+                self.accounts.lastfm_token = None;
+            }
+            Outcome::ListenBrainz(Err(e)) | Outcome::LastFmStarted(Err(e)) | Outcome::LastFm(Err(e)) => self.status = gamp_ui::lang::t(&e.to_string()).to_string(),
+        }
+        self.save();
+        Some(open)
+    }
+
+    /// Every tick: the row that plays, how far in, and whether it's playing.
+    pub fn tick(&mut self, e: &Entry, elapsed: f64, duration: Option<f64>, playing: bool) {
+        let key = e.key();
+        let now = Instant::now();
+        if self.now.as_ref().is_none_or(|n| n.0 != key) {
+            self.track = Track { artist: e.artist.clone(), title: e.title.clone(), album: String::new(), duration };
+            let unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+            self.now = Some((key, unix, 0.0, false, now));
+            // Radio and spoken word aren't scrobbled; a radio title is the station's.
+            if playing && !e.live && !e.spoken {
+                self.scrobbler.now_playing(&self.track);
+            }
+        }
+        let Some(n) = self.now.as_mut() else { return };
+        if playing {
+            // Seconds actually heard (a seek forward doesn't count).
+            n.2 += now.duration_since(n.4).as_secs_f64().min(1.0);
+        }
+        n.4 = now;
+        self.track.duration = duration.or(self.track.duration);
+        if !n.3 && !e.live && !e.spoken && Scrobbler::rule_met(self.track.duration, n.2) {
+            n.3 = true;
+            self.scrobbler.played(&self.track, n.1);
+        }
+        if let Some(p) = &self.presence {
+            if playing || elapsed > 0.0 {
+                p.set(&e.title, &e.artist, elapsed, duration, playing);
+            } else {
+                p.clear();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_is_scrobbled_once_after_enough_listening() {
+        let dir = std::env::temp_dir().join(format!("gamp-social-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Social::new(&dir);
+        let e = Entry { path: "/a.mp3".into(), artist: "A".into(), title: "T".into(), duration: Some(60.0), ..Default::default() };
+        s.tick(&e, 0.0, Some(60.0), true);
+        s.now.as_mut().unwrap().2 = 31.0;
+        s.tick(&e, 31.0, Some(60.0), true);
+        assert!(s.now.as_ref().unwrap().3, "half heard: scrobbled");
+        let book = Entry { spoken: true, path: "/b.m4b".into(), ..e.clone() };
+        s.tick(&book, 0.0, Some(60.0), true);
+        s.now.as_mut().unwrap().2 = 50.0;
+        s.tick(&book, 50.0, Some(60.0), true);
+        assert!(!s.now.as_ref().unwrap().3, "spoken word isn't scrobbled");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

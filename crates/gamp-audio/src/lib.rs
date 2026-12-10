@@ -11,15 +11,16 @@ pub mod decode;
 pub mod eq;
 pub mod output;
 pub mod resample;
+mod stretch; pub use stretch::Stretch;
 
-use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 
-pub use decode::{Format, Input};
+pub use decode::{set_replay_gain, Format, Input};
 pub use eq::EqSettings;
 pub use output::OutputKind;
 
@@ -57,8 +58,10 @@ pub struct Status {
 }
 
 enum Cmd {
-    Load { id: u64, input: Input, play: bool },
-    Queue { id: u64, input: Input },
+    Load { id: u64, input: Input, play: bool, speed: f32, start: f64 },
+    Queue { id: u64, input: Input, speed: f32, start: f64 },
+    /// The heard track's speed, now.
+    Speed(f32),
     Unqueue,
     Play,
     Pause,
@@ -74,6 +77,14 @@ struct Segment {
     id: u64,
     base: f64,
     format: Format,
+    /// Seconds of the track per second heard.
+    speed: f64,
+}
+
+impl Segment {
+    fn at(&self, frames: u64, rate: f64) -> f64 {
+        self.base + frames.saturating_sub(self.start) as f64 * self.speed / rate
+    }
 }
 
 #[derive(Default)]
@@ -93,6 +104,8 @@ pub struct Player {
     next_id: std::sync::atomic::AtomicU64,
     eq: Mutex<EqSettings>,
     queued: Mutex<Option<(u64, String)>>,
+    /// The speed for tracks loaded or queued from now on.
+    next_speed: AtomicU32,
 }
 
 impl Player {
@@ -119,6 +132,12 @@ impl Player {
             queued: None,
             opening: None,
             resampler: None,
+            stretch: Stretch::new(rate),
+            speeds: HashMap::new(),
+            starts: HashMap::new(),
+            tail: Vec::new(),
+            mixed: 0,
+            mixing: false,
             backlog: Vec::new(),
             written: 0,
             state: State::Stopped,
@@ -134,6 +153,7 @@ impl Player {
             next_id: 1.into(),
             eq: Mutex::new(EqSettings::default()),
             queued: Mutex::new(None),
+            next_speed: AtomicU32::new(1f32.to_bits()),
         })
     }
 
@@ -143,23 +163,32 @@ impl Player {
 
     /// Replaces what is playing. Returns the track's id for events.
     pub fn load(&self, input: Input, play: bool) -> u64 {
+        self.load_at(input, play, 0.0)
+    }
+
+    /// `load`, starting `start` seconds in (a CUE track, a chapter).
+    pub fn load_at(&self, input: Input, play: bool, start: f64) -> u64 {
         *self.queued.lock().unwrap() = None;
         let id = self.id();
-        let _ = self.cmd.send(Cmd::Load { id, input, play });
+        let _ = self.cmd.send(Cmd::Load { id, input, play, speed: self.next_speed(), start });
         id
     }
 
     /// Plays `input` straight after the current track, with no gap.
     pub fn queue(&self, input: Input) -> u64 {
+        self.queue_at(input, 0.0)
+    }
+
+    pub fn queue_at(&self, input: Input, start: f64) -> u64 {
         *self.queued.lock().unwrap() = None;
         let id = self.id();
-        let _ = self.cmd.send(Cmd::Queue { id, input });
+        let _ = self.cmd.send(Cmd::Queue { id, input, speed: self.next_speed(), start });
         id
     }
 
-    /// `queue`, remembering the track as `key`: see `is_queued`.
-    pub fn queue_as(&self, key: String, input: Input) -> u64 {
-        let id = self.queue(input);
+    /// `queue_at`, remembering the track as `key`: see `is_queued`.
+    pub fn queue_as(&self, key: String, input: Input, start: f64) -> u64 {
+        let id = self.queue_at(input, start);
         *self.queued.lock().unwrap() = Some((id, key));
         id
     }
@@ -190,6 +219,24 @@ impl Player {
     }
     pub fn seek(&self, secs: f64) {
         let _ = self.cmd.send(Cmd::Seek(secs));
+    }
+
+    fn next_speed(&self) -> f32 {
+        f32::from_bits(self.next_speed.load(Ordering::Relaxed))
+    }
+    /// Playback speed (0.5..=3, pitch kept) for tracks loaded or queued
+    /// from now on. Live streams always play at 1.
+    pub fn set_next_speed(&self, speed: f32) {
+        self.next_speed.store(speed.clamp(0.5, 3.0).to_bits(), Ordering::Relaxed);
+    }
+    /// The track being heard changes speed now.
+    pub fn set_speed(&self, speed: f32) {
+        let _ = self.cmd.send(Cmd::Speed(speed.clamp(0.5, 3.0)));
+    }
+
+    /// Seconds each track fades into the next (0: none, gapless).
+    pub fn set_crossfade(&self, secs: f32) {
+        self.shared.crossfade_ms.store((secs.clamp(0.0, 12.0) * 1000.0) as u32, Ordering::Relaxed);
     }
 
     /// 0..=1.
@@ -231,7 +278,7 @@ impl Player {
         let seg = t.segments.iter().rev().find(|s| s.start <= read).or(t.segments.front());
         match seg {
             Some(s) => {
-                let mut position = s.base + read.saturating_sub(s.start) as f64 / rate;
+                let mut position = s.at(read, rate);
                 if let Some(d) = s.format.duration {
                     position = position.min(d);
                 }
@@ -264,6 +311,16 @@ struct Worker {
     /// moment to connect: opened at the very end, the change would skip).
     opening: Option<(u64, Receiver<anyhow::Result<Source>>)>,
     resampler: Option<(u32, Resampler)>,
+    /// Playback speed, after resampling (pitch kept).
+    stretch: Stretch,
+    speeds: HashMap<u64, f32>,
+    /// Where tracks begin, when not at their start.
+    starts: HashMap<u64, f64>,
+    /// Crossfade: the current track's last seconds, held back to be mixed
+    /// under the next one's start (`mixed` samples of it used so far).
+    tail: Vec<f32>,
+    mixed: usize,
+    mixing: bool,
     /// Converted samples that didn't fit in the ring yet.
     backlog: Vec<f32>,
     written: u64,
@@ -326,9 +383,71 @@ impl Worker {
             Some((r_rate, r)) if *r_rate == rate => r,
             slot => &mut slot.insert((rate, Resampler::new(rate, out))).1,
         };
-        let backlog = &mut self.backlog;
-        r.push(samples, |s| backlog.extend_from_slice(s));
+        let mut converted = Vec::new();
+        r.push(samples, |s| converted.extend_from_slice(s));
+        self.route(&converted);
         self.drain_backlog();
+    }
+
+    fn crossfade_secs(&self) -> f64 {
+        self.shared.crossfade_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    /// A track's speed; live streams can't run ahead, so they stay at 1.
+    fn speed_of(&self, id: u64, format: &Format) -> f32 {
+        if format.seekable { self.speeds.get(&id).copied().unwrap_or(1.0) } else { 1.0 }
+    }
+
+    /// Converted audio on to the ring, through the speed change and the
+    /// crossfade.
+    fn route(&mut self, converted: &[f32]) {
+        let speed = self.current.as_ref().map(|(id, s)| self.speed_of(*id, s.info())).unwrap_or(1.0);
+        self.stretch.set_speed(speed);
+        let mut stretched = Vec::new();
+        let audio: &[f32] = if self.stretch.is_passthrough() {
+            converted
+        } else {
+            self.stretch.push(converted, |s| stretched.extend_from_slice(s));
+            &stretched
+        };
+        if self.mixing {
+            // The next track's start, over the last one's end.
+            let n = audio.len().min(self.tail.len() - self.mixed) & !1;
+            let frames = (self.tail.len() / 2).max(1) as f32;
+            for (i, pair) in audio[..n].chunks_exact(2).enumerate() {
+                let t = ((self.mixed / 2 + i) as f32 / frames).min(1.0) * std::f32::consts::FRAC_PI_2;
+                let (fade_out, fade_in) = (t.cos(), t.sin());
+                let old = &self.tail[self.mixed + i * 2..self.mixed + i * 2 + 2];
+                self.backlog.push(old[0] * fade_out + pair[0] * fade_in);
+                self.backlog.push(old[1] * fade_out + pair[1] * fade_in);
+            }
+            self.mixed += n;
+            if self.mixed >= self.tail.len() {
+                (self.tail, self.mixed, self.mixing) = (Vec::new(), 0, false);
+            }
+            self.backlog.extend_from_slice(&audio[n..]);
+        } else if self.fading_out() {
+            self.tail.extend_from_slice(audio);
+        } else {
+            // A next track that went away (unqueued): the held end plays as it is.
+            self.backlog.append(&mut self.tail);
+            self.backlog.extend_from_slice(audio);
+        }
+    }
+
+    /// Whether the current track is in its last crossfade seconds with a
+    /// next track to fade into.
+    fn fading_out(&self) -> bool {
+        let x = self.crossfade_secs();
+        let Some((id, source)) = &self.current else { return false };
+        if x <= 0.0 || (self.queued.is_none() && self.opening.is_none()) || !source.info().seekable {
+            return false;
+        }
+        let Some(duration) = source.info().duration.filter(|d| *d >= 3.0 * x) else { return false };
+        let t = self.timeline.lock().unwrap();
+        let Some(seg) = t.segments.iter().rev().find(|s| s.id == *id) else { return false };
+        let frames = self.written + ((self.backlog.len() + self.tail.len()) / 2) as u64;
+        duration - seg.at(frames, self.rate as f64) <= x
     }
 
     /// Moves converted audio into the ring; false while some is left.
@@ -353,9 +472,10 @@ impl Worker {
     }
 
     fn start_segment(&mut self, id: u64, base: f64, format: Format) {
+        let speed = self.speed_of(id, &format) as f64;
         let mut t = self.timeline.lock().unwrap();
         t.end = None;
-        t.segments.push_back(Segment { start: self.written, id, base, format });
+        t.segments.push_back(Segment { start: self.written, id, base, format, speed });
         // Keep only what the output hasn't passed.
         let read = self.shared.frames_read.load(Ordering::Acquire);
         while t.segments.len() > 1 && t.segments[1].start <= read {
@@ -372,6 +492,8 @@ impl Worker {
     /// Drops everything buffered, waiting for the output to let go of it.
     fn flush(&mut self) {
         self.backlog.clear();
+        (self.tail, self.mixed, self.mixing) = (Vec::new(), 0, false);
+        self.stretch.reset();
         if let Some((_, r)) = &mut self.resampler {
             r.reset();
         }
@@ -393,8 +515,8 @@ impl Worker {
         let t = self.timeline.lock().unwrap();
         let Some(seg) = t.segments.iter().rev().find(|s| s.id == id) else { return false };
         let Some(duration) = seg.format.duration else { return false };
-        let at = seg.base + (self.written - seg.start) as f64 / self.rate as f64;
-        duration - at < 20.0
+        let at = seg.at(self.written + (self.tail.len() / 2) as u64, self.rate as f64);
+        duration - at < 20.0 + self.crossfade_secs()
     }
 
     fn open_queued_early(&mut self) {
@@ -412,10 +534,15 @@ impl Worker {
 
     fn opened(&mut self, id: u64, source: anyhow::Result<Source>) -> bool {
         match source {
-            Ok(source) => {
+            Ok(mut source) => {
+                let start = self.starts.remove(&id).filter(|s| *s > 0.0 && source.info().seekable);
+                let base = match start {
+                    Some(at) if source.seek(at).is_ok() => at,
+                    _ => 0.0,
+                };
                 let format = source.info().clone();
                 self.current = Some((id, source));
-                self.start_segment(id, 0.0, format);
+                self.start_segment(id, base, format);
                 true
             }
             Err(e) => {
@@ -427,8 +554,12 @@ impl Worker {
 
     fn command(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Load { id, input, play } => {
+            Cmd::Load { id, input, play, speed, start } => {
                 self.flush();
+                self.speeds.clear();
+                self.speeds.insert(id, speed);
+                self.starts.clear();
+                self.starts.insert(id, start);
                 self.current = None;
                 self.done.clear();
                 self.queued = None;
@@ -456,7 +587,9 @@ impl Worker {
                     self.done.retain(|(id, _)| Some(*id) == heard);
                 }
             }
-            Cmd::Queue { id, input } => {
+            Cmd::Queue { id, input, speed, start } => {
+                self.speeds.insert(id, speed);
+                self.starts.insert(id, start);
                 self.opening = None;
                 // The old next track already decoding behind the heard one's
                 // end: it's dropped, and the heard one picks up from where it is.
@@ -466,7 +599,7 @@ impl Worker {
                     let t = self.timeline.lock().unwrap();
                     let past = t.segments.iter().any(|s| s.start > read && Some(s.id) != heard);
                     let seg = t.segments.iter().take_while(|s| s.start <= read).last();
-                    seg.filter(|_| past).map(|s| s.base + (read - s.start) as f64 / self.rate as f64)
+                    seg.filter(|_| past).map(|s| s.at(read, self.rate as f64))
                 };
                 if let Some(at) = at {
                     self.back_to_audible();
@@ -479,6 +612,20 @@ impl Worker {
                     }
                 } else {
                     self.queued = Some((id, input));
+                }
+            }
+            Cmd::Speed(speed) => {
+                // Played again from where it's heard, so the buffered seconds change too.
+                let read = self.shared.frames_read.load(Ordering::Acquire);
+                let heard = {
+                    let t = self.timeline.lock().unwrap();
+                    t.segments.iter().take_while(|s| s.start <= read).last().map(|s| (s.id, s.at(read, self.rate as f64)))
+                };
+                if let Some((id, at)) = heard {
+                    self.speeds.insert(id, speed);
+                    if self.state != State::Stopped {
+                        self.command(Cmd::Seek(at));
+                    }
                 }
             }
             Cmd::Play => {
@@ -566,32 +713,46 @@ impl Worker {
 
     fn track_done(&mut self, id: u64) {
         if let Some((_, r)) = &mut self.resampler {
-            let backlog = &mut self.backlog;
-            r.flush(|s| backlog.extend_from_slice(s));
+            let mut rest = Vec::new();
+            r.flush(|s| rest.extend_from_slice(s));
             r.reset();
+            self.route(&rest);
         }
-        while !self.drain_backlog() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // ponytail: the stretcher's last few milliseconds are dropped at a track's end.
+        self.stretch.reset();
+        self.drain_all();
         if let Some(c) = self.current.take() {
             self.done.push_back(c);
             if self.done.len() > 3 {
                 self.done.pop_front();
             }
         }
-        // Gapless: the next track's audio follows directly in the ring.
-        if let Some((next, rx)) = self.opening.take() {
+        let oldest = self.done.front().map(|(id, _)| *id).unwrap_or(id);
+        self.speeds.retain(|k, _| *k >= oldest);
+        // Gapless: the next track's audio follows directly in the ring
+        // (crossfading: mixed over the held end).
+        let next = if let Some((next, rx)) = self.opening.take() {
             let source = rx.recv().unwrap_or_else(|_| Err(anyhow::anyhow!("couldn't open the next track")));
-            if self.opened(next, source) {
-                return;
-            }
+            self.opened(next, source)
         } else if let Some((next, input)) = self.queued.take() {
-            if self.open(next, input) {
-                return;
-            }
+            self.open(next, input)
+        } else {
+            false
+        };
+        if next {
+            self.mixing = !self.tail.is_empty();
+            self.mixed = 0;
+            return;
         }
+        self.backlog.append(&mut self.tail);
+        self.drain_all();
         self.timeline.lock().unwrap().end = Some(self.written);
-        let _ = id;
+    }
+
+    fn drain_all(&mut self) {
+        while !self.drain_backlog() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Sends Started when a track becomes audible, and Finished (and stops)

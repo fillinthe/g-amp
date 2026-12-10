@@ -13,6 +13,11 @@ equalizer, skins and the G-Drop visualizer work on every source.
 <p align="center"><img src="assets/screenshot-classified.png" width="410" alt="Gamp wearing Winamp5 Classified from the Winamp Skin Museum, with the Media Library listing the museum's most popular skins"> <img src="assets/screenshot-skins.png" width="410" alt="Gamp wearing the Vaporwave skin from the Winamp Skin Museum"></p>
 <p align="center"><em>Winamp5 Classified and Vaporwave: two of about 100,000 classic skins in the built-in Skin Museum.</em></p>
 
+Audiobooks open in chapters and keep your place, podcasts play faster
+with voices at their normal pitch, albums in one file play from their
+CUE sheet, and what you listen to can be scrobbled to ListenBrainz.
+Crossfade and ReplayGain are under Options.
+
 Every window is its own small borderless window drawn pixel for pixel from
 the skin, like the original: player, equalizer, playlist, Media Library and
 G-Drop. Classic `.wsz` skins load as they are. Idle, it uses next to no CPU.

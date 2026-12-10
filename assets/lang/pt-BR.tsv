@@ -369,3 +369,37 @@ Got it	Entendi
 Turn off	Desligar
 Help improve Gamp: send usage and problem reports	Ajude a melhorar o Gamp: enviar relatórios de uso e de problemas
 Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	O Gamp vai esquecer tudo neste computador: configurações, logins, playlists e skins, e depois fechar. Isso não pode ser desfeito.
+ListenBrainz: {}	ListenBrainz: {}
+Last.fm: {}	Last.fm: {}
+Approve Gamp on the Last.fm page, then press Finish sign-in.	Autorize o Gamp na página do Last.fm e depois clique em Concluir login.
+ListenBrainz: signed in as {}	ListenBrainz: conectado como {}
+Last.fm: signed in as {}	Last.fm: conectado como {}
+{} seconds	{} segundos
+Level {} dB	Nível {} dB
+CROSSFADE: OFF	TRANSICAO: DESLIGADA
+SPEED: {}X	VELOCIDADE: {}X
+CROSSFADE: {} SECONDS	TRANSICAO: {} SEGUNDOS
+REPLAYGAIN LEVEL: {} DB	NIVEL REPLAYGAIN: {} DB
+REPLAYGAIN: OFF	REPLAYGAIN: DESLIGADO
+REPLAYGAIN: TRACK	REPLAYGAIN: FAIXA
+REPLAYGAIN: ALBUM	REPLAYGAIN: ALBUM
+Crossfade	Transição suave
+ReplayGain	ReplayGain
+Back 30 seconds	Voltar 30 segundos
+Forward 30 seconds	Avançar 30 segundos
+Speed (podcasts and audiobooks)	Velocidade (podcasts e audiolivros)
+Show what's playing in Discord	Mostrar no Discord o que está tocando
+Audiobooks	Audiolivros
+Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.	Os audiolivros aparecem aqui: arquivos .m4b e livros em uma pasta chamada Audiobooks ou com o gênero Audiobook.
+Scrobbling	Scrobbling
+Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).	Envie o que você ouve ao ListenBrainz ou ao Last.fm (só música: sem rádio, podcasts ou audiolivros).
+ListenBrainz user token	Token de usuário do ListenBrainz
+Finish sign-in	Concluir login
+Start again	Começar de novo
+Connect Last.fm	Conectar Last.fm
+Connect	Conectar
+Paste your ListenBrainz user token first.	Cole primeiro seu token de usuário do ListenBrainz.
+ListenBrainz didn't accept that token.	O ListenBrainz não aceitou esse token.
+Sign in to Last.fm again.	Entre de novo no Last.fm.
+Approve Gamp on the Last.fm page first, then try again.	Autorize primeiro o Gamp na página do Last.fm e tente de novo.
+Last.fm isn't available in this build of Gamp.	O Last.fm não está disponível nesta versão do Gamp.

@@ -17,6 +17,7 @@ use crate::store;
 pub const AUDIO_TYPES: &[(&str, &str)] = &[
     ("mp3", "audio/mpeg"),
     ("m4a", "audio/mp4"),
+    ("m4b", "audio/mp4"),
     ("aac", "audio/aac"),
     ("mp4", "audio/mp4"),
     ("flac", "audio/flac"),

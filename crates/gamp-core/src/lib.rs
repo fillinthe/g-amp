@@ -5,10 +5,14 @@
 //! No UI here: the native desktop app and the iPhone app both build on it.
 
 pub mod catalog;
+pub mod chapters;
 pub mod cloud;
+pub mod discord;
+pub mod cue;
 pub mod favorites;
 pub mod http;
 pub mod library;
+pub mod scrobble;
 pub mod server;
 pub mod skin_museum;
 pub mod shell;

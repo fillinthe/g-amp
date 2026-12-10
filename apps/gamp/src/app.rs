@@ -69,6 +69,9 @@ const SEEKING: &str = "SEEKING...";
 const SLEEP_FADE: f32 = 30.0;
 
 /// The size choices (right-click › Options › Size).
+/// Spoken word's speeds (Playback › Speed).
+const SPEEDS: [f32; 8] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
 const SIZES: [(f64, &str); 10] = [
     (1.0, "Normal (100%)"),
     (1.1, "110%"),
@@ -164,6 +167,16 @@ pub struct App {
     pub(crate) heard: Option<(usize, PathBuf, Option<String>, f64)>,
     /// Waiting, paused, where Gamp last closed (until it plays).
     pub(crate) reopened: bool,
+    /// Where long things were left (books, podcasts, mixes).
+    pub(crate) places: crate::longform::Places,
+    pub(crate) place_saved: Instant,
+    /// Options › Playback speed (spoken word), Crossfade (seconds),
+    /// ReplayGain (0 off, 1 track, 2 album) and its level (dB).
+    pub(crate) speed: f32,
+    pub(crate) crossfade: f32,
+    pub(crate) rg: (u8, f32),
+    /// Scrobbling and Discord.
+    pub(crate) social: crate::social::Social,
     /// Files dropped in one go (each arrives as its own event).
     pub(crate) drops: Vec<PathBuf>,
     pub(crate) drop_target: Option<Kind>,
@@ -282,6 +295,12 @@ impl App {
             resume: None,
             heard: None,
             reopened: false,
+            places: crate::longform::Places::load(&data_dir()),
+            place_saved: Instant::now(),
+            speed: 1.0,
+            crossfade: 0.0,
+            rg: (1, 0.0),
+            social: crate::social::Social::new(&data_dir()),
             lib_open_at_start: false,
             session: None,
             last_save: Instant::now(),
@@ -789,7 +808,13 @@ impl App {
                     self.main.message = Some(tm(CONNECTING).into());
                     self.message_until = Some(Instant::now() + Duration::from_secs(90));
                 }
-                let id = self.player.load(input, play);
+                self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
+                // A long thing picked from its start goes on from where it was left.
+                let start = match self.places.place(&entry.file_key()) {
+                    Some(at) if self.resume.is_none() && entry.start == 0.0 && crate::longform::keeps_place(&entry, None) => at,
+                    _ => entry.start,
+                };
+                let id = self.player.load_at(input, play, start);
                 self.ids.insert(id, self.playlist.current);
                 match self.resume.clone() {
                     // The engine opens the track before it takes the seek, so it starts there.
@@ -828,12 +853,19 @@ impl App {
         if entry.live {
             return;
         }
-        let key = format!("{next} {} {}", entry.path.display(), entry.url.as_deref().unwrap_or(""));
+        // The next part of the same file: it's already what plays on.
+        if self.playlist.entries.get(index).is_some_and(|e| e.runs_into(&entry)) {
+            return;
+        }
+        let key = format!("{next} {}", entry.key());
         if self.player.is_queued(&key) {
             return;
         }
         if let Ok(input) = self.input_for(&entry) {
-            let id = self.player.queue_as(key, input);
+            let spoken = entry.spoken || self.playlist.entries.get(index).is_some_and(|e| e.spoken);
+            self.player.set_crossfade(if spoken { 0.0 } else { self.crossfade });
+            self.player.set_next_speed(if entry.spoken { self.speed } else { 1.0 });
+            let id = self.player.queue_as(key, input, entry.start);
             self.ids.insert(id, next);
         }
     }
@@ -893,7 +925,7 @@ impl App {
             }
             return;
         }
-        let entries: Vec<Entry> = playlist::expand(&paths).iter().map(|p| Entry::read(p)).collect();
+        let entries: Vec<Entry> = playlist::expand(&paths).iter().flat_map(|p| crate::longform::entries(p)).collect();
         if entries.is_empty() {
             return;
         }
@@ -916,6 +948,13 @@ impl App {
     fn listed_entry(&self, l: playlist::Listed) -> Entry {
         match l {
             playlist::Listed::File(p) => Entry::read(&p),
+            playlist::Listed::Part { path, start, end } => {
+                let mut e = Entry::read(&path);
+                let file_len = e.duration;
+                e.duration = end.or(file_len).map(|x| x - start);
+                (e.start, e.end) = (start, end);
+                crate::longform::entries(&path).into_iter().find(|c| (c.start - start).abs() < 0.01).unwrap_or(e)
+            }
             playlist::Listed::Link { url, title, duration } => {
                 let (media, live) = match gamp_core::sources::own_media_path(&url) {
                     Some(path) => (path.clone(), path.starts_with("/media/remote/radio/")),
@@ -925,7 +964,9 @@ impl App {
                     Some((a, t)) if !live => (a.trim().to_owned(), t.trim().to_owned()),
                     _ => (String::new(), title),
                 };
-                Entry::remote(media, title, artist, duration, live)
+                let mut e = Entry::remote(media, title, artist, duration, live);
+                e.spoken = e.url.as_deref().is_some_and(crate::longform::spoken_url);
+                e
             }
         }
     }
@@ -1124,12 +1165,34 @@ impl App {
     }
 
     fn seek_by(&mut self, secs: f64) {
-        let s = self.player.status();
-        self.seek((s.position + secs).max(0.0));
+        self.seek((self.main.elapsed + secs).max(0.0));
     }
 
-    /// A seek; a slow one (far into a long stream) shows SEEKING... until it lands.
+    /// Where the current playlist row begins in its file.
+    pub(crate) fn part_start(&self) -> f64 {
+        self.playlist.current().map(|e| e.start).unwrap_or(0.0)
+    }
+
+    /// Which row is heard, and how far into it: a file split into parts
+    /// (CUE tracks, chapters) plays on from one part into the next.
+    pub(crate) fn heard_part(&self, s: &gamp_audio::Status) -> Option<(usize, f64)> {
+        let mut i = *self.ids.get(&s.track?)?;
+        for _ in 0..self.playlist.entries.len() {
+            let e = self.playlist.entries.get(i)?;
+            match self.playlist.after(i) {
+                Some(n) if e.end.is_some_and(|end| s.position >= end) && self.playlist.entries.get(n).is_some_and(|x| e.runs_into(x)) => i = n,
+                _ => break,
+            }
+        }
+        // A part picked by hand (not its file's first) can be behind.
+        let e = self.playlist.entries.get(i)?;
+        Some((i, s.position - e.start))
+    }
+
+    /// A seek, in the current row's time; a slow one (far into a long
+    /// stream) shows SEEKING... until it lands.
     pub(crate) fn seek(&mut self, secs: f64) {
+        let secs = secs + self.part_start();
         // A place picked by hand replaces the one Gamp reopened at.
         if self.resume.take().is_some() {
             log::info!("resume: a new place was picked ({secs:.1}s)");
@@ -1215,7 +1278,7 @@ impl App {
                     self.main.kbps = format.kbps;
                     self.main.khz = Some((format.rate as f32 / 1000.0).round() as u32);
                     self.main.stereo = Some(format.channels >= 2);
-                    self.main.duration = format.duration;
+                    self.main.duration = self.part_length(format.duration);
                     if self.main.message.as_ref().is_some_and(|m| m.starts_with(tm(CONNECTING))) {
                         self.main.message = None;
                         self.message_until = None;
@@ -1256,16 +1319,27 @@ impl App {
             State::Stopped if self.reopened && self.resume.is_some() => PlayState::Paused,
             State::Stopped => PlayState::Stopped,
         };
-        if state != self.main.state || (s.position as u64) != (self.main.elapsed as u64) {
+        // The next part of a file playing on: it becomes the current row.
+        let part = self.heard_part(&s);
+        if let Some((i, _)) = part.filter(|(i, _)| *i != self.playlist.current && state != PlayState::Stopped) {
+            self.playlist.current = i;
+            self.update_title();
+            self.pl.reveal(i);
+            self.queue_after(i);
+        }
+        let start = self.part_start();
+        let elapsed = match &self.resume {
+            Some(r) if s.track.is_none() => r.3 - start,
+            _ => part.map_or(s.position - start, |p| p.1),
+        };
+        if state != self.main.state || (elapsed as u64) != (self.main.elapsed as u64) {
             self.mark(Kind::Main);
-            self.pl.mini_time = if state == PlayState::Stopped { String::new() } else { format!("{:>5}", clock(s.position)) };
+            self.pl.mini_time = if state == PlayState::Stopped { String::new() } else { format!("{:>5}", clock(elapsed)) };
             self.mark(Kind::Playlist);
         }
         self.main.state = state;
-        self.main.elapsed = match &self.resume {
-            Some(r) if s.track.is_none() => r.3,
-            _ => s.position,
-        };
+        self.main.elapsed = elapsed;
+        self.long_tick(&s);
         if state == PlayState::Playing {
             self.reopened = false;
         }
@@ -1274,7 +1348,7 @@ impl App {
         if self.main.pressed != Some(Control::Position) {
             let target = self.seek_wait.map(|w| w.0).or(self.resume.as_ref().map(|r| r.3));
             let to = match (target, self.main.duration) {
-                (Some(to), Some(d)) if d > 0.0 => Some((to / d) as f32),
+                (Some(to), Some(d)) if d > 0.0 => Some(((to - start) / d) as f32),
                 _ => None,
             };
             if to != self.main.seeking {
@@ -1297,7 +1371,46 @@ impl App {
             }
         }
         if let Some(f) = s.format {
-            self.main.duration = f.duration;
+            self.main.duration = self.part_length(f.duration);
+        }
+    }
+
+    /// Parts and places: a part that ends where the next row isn't its
+    /// file's next part moves on by itself; long things keep their place;
+    /// what plays is told to scrobbling and Discord.
+    fn long_tick(&mut self, s: &gamp_audio::Status) {
+        let Some(e) = self.playlist.current().cloned() else { return };
+        let playing = s.state == State::Playing && s.track.is_some() && self.seek_wait.is_none();
+        if playing && e.end.is_some_and(|end| s.position >= end) {
+            let runs_on = self.playlist.after(self.playlist.current).and_then(|n| self.playlist.entries.get(n)).is_some_and(|n| e.runs_into(n));
+            if !runs_on {
+                if std::mem::take(&mut self.stop_after) || self.playlist.after(self.playlist.current).is_none() {
+                    self.stop();
+                } else {
+                    self.step(true);
+                }
+                return;
+            }
+        }
+        if playing && self.place_saved.elapsed() >= Duration::from_secs(10) {
+            self.place_saved = Instant::now();
+            if crate::longform::keeps_place(&e, s.format.as_ref().and_then(|f| f.duration)) {
+                match s.format.as_ref().and_then(|f| f.duration) {
+                    Some(d) if d - s.position < 30.0 => self.places.finished(&e.file_key()),
+                    _ => self.places.remember(&e.file_key(), s.position),
+                }
+                self.places.save();
+            }
+        }
+        let elapsed = self.main.elapsed;
+        self.social.tick(&e, elapsed, self.main.duration, playing);
+    }
+
+    /// The current row's length: a part's, else the file's.
+    fn part_length(&self, file: Option<f64>) -> Option<f64> {
+        match self.playlist.current() {
+            Some(e) if e.start > 0.0 || e.end.is_some() => e.end.or(file).map(|end| end - e.start),
+            _ => file,
         }
     }
 
@@ -1362,6 +1475,7 @@ impl App {
             }
         }
         self.media_tick();
+        self.social_poll();
         self.lib_poll();
         if self.pending_scan.is_some_and(|t| Instant::now() >= t) {
             self.pending_scan = None;
@@ -2061,6 +2175,9 @@ impl App {
                 Some(u) => format!("http://127.0.0.1:{port}{u}"),
                 None => e.path.display().to_string(),
             };
+            if e.start > 0.0 || e.end.is_some() {
+                out.push_str(&format!("#EXTGAMP-PART:{:.3},{}\n", e.start, e.end.map(|x| format!("{x:.3}")).unwrap_or_default()));
+            }
             out.push_str(&format!("#EXTINF:{},{}\n{}\n", e.duration.map(|d| d.round() as i64).unwrap_or(-1), e.display(), place));
         }
         out
@@ -2213,6 +2330,17 @@ impl App {
                     Item::Separator,
                     Item::action("opt:stopafter", "Stop after current track").checked(self.stop_after).shortcut("Ctrl+V"),
                     Item::submenu(self.sleep_label(), [0, 15, 30, 45, 60, 90].iter().map(|&m| Item::action(format!("sleep:{m}"), if m == 0 { "Off".to_owned() } else { tf("{} minutes", &[&m]) }).checked(m == 0 && self.sleep_at.is_none())).collect()),
+                    Item::submenu("Crossfade", [0.0f32, 2.0, 4.0, 6.0, 8.0, 10.0].iter().map(|&x| Item::action(format!("xfade:{x}"), if x == 0.0 { "Off".to_owned() } else { tf("{} seconds", &[&x]) }).checked(self.crossfade == x)).collect()),
+                    Item::submenu("ReplayGain", {
+                        let mut rg = vec![
+                            Item::action("rg:0", "Off").checked(self.rg.0 == 0),
+                            Item::action("rg:1", "Track").checked(self.rg.0 == 1),
+                            Item::action("rg:2", "Album").checked(self.rg.0 == 2),
+                            Item::Separator,
+                        ];
+                        rg.extend([-6.0f32, -3.0, 0.0, 3.0, 6.0].iter().map(|&db| Item::action(format!("rglevel:{db}"), tf("Level {} dB", &[&format!("{db:+}")])).checked(self.rg.1 == db)));
+                        rg
+                    }),
                     Item::Separator,
                     Item::action("opt:elapsed", "Time elapsed").checked(!self.main.show_remaining),
                     Item::action("opt:remaining", "Time remaining").checked(self.main.show_remaining),
@@ -2224,6 +2352,7 @@ impl App {
                     }),
                     Item::action("donate", "Donate…"),
                     Item::Separator,
+                    Item::action("discord", "Show what's playing in Discord").checked(self.social.accounts.discord),
                     Item::action("stats", "Help improve Gamp: send usage and problem reports").checked(!self.stats_off),
                     Item::action("forget", "Delete my data…"),
                 ],
@@ -2239,6 +2368,9 @@ impl App {
                     Item::Separator,
                     Item::action("play:back", "Back 5 seconds").shortcut("Left"),
                     Item::action("play:fwd", "Forward 5 seconds").shortcut("Right"),
+                    Item::action("play:back30", "Back 30 seconds").shortcut("Shift+Left"),
+                    Item::action("play:fwd30", "Forward 30 seconds").shortcut("Shift+Right"),
+                    Item::submenu("Speed (podcasts and audiobooks)", SPEEDS.iter().map(|&x| Item::action(format!("speed:{x}"), format!("{x}×")).checked(self.speed == x)).collect()),
                     Item::Separator,
                     Item::action("play:repeat", "Repeat").checked(self.main.repeat).shortcut("R"),
                     Item::action("play:shuffle", "Shuffle").checked(self.main.shuffle).shortcut("S"),
@@ -2252,10 +2384,28 @@ impl App {
             },
             Item::action("exit", "Exit"),
         ];
+        // Discord's toggle, only in builds that can talk to it.
+        if !gamp_core::discord::available() {
+            for i in items.iter_mut() {
+                if let Item::Submenu { items: sub, .. } = i {
+                    sub.retain(|x| !matches!(x, Item::Action { id, .. } if id == "discord"));
+                }
+            }
+        }
         if self.donate_hidden {
             items.remove(3);
         }
         items
+    }
+
+    /// Spoken word's speed: kept, and the one playing changes now.
+    pub(crate) fn set_speed(&mut self, x: f32) {
+        self.speed = x.clamp(0.5, 3.0);
+        if self.playlist.current().is_some_and(|e| e.spoken) {
+            self.player.set_speed(self.speed);
+        }
+        let x = self.speed;
+        self.say_f("SPEED: {}X", &[&x]);
     }
 
     /// "Sleep timer", with the time left while it runs.
@@ -2461,6 +2611,34 @@ impl App {
             other if other.starts_with("lang:") => self.set_lang(Some(other["lang:".len()..].to_owned())),
             "opt:double" => self.toggle_double(),
             "opt:stopafter" => self.toggle_stop_after(),
+            "play:back30" => self.seek_by(-30.0),
+            "play:fwd30" => self.seek_by(30.0),
+            "discord" => {
+                self.social.accounts.discord = !self.social.accounts.discord;
+                self.social.save();
+            }
+            id if id.starts_with("speed:") => {
+                if let Ok(x) = id[6..].parse::<f32>() {
+                    self.set_speed(x);
+                }
+            }
+            id if id.starts_with("xfade:") => {
+                if let Ok(x) = id[6..].parse::<f32>() {
+                    self.crossfade = x;
+                    self.player.set_crossfade(x);
+                    if x == 0.0 { self.say("CROSSFADE: OFF") } else { self.say_f("CROSSFADE: {} SECONDS", &[&x]) }
+                }
+            }
+            id if id.starts_with("rg:") => {
+                self.rg.0 = id[3..].parse().unwrap_or(1);
+                gamp_audio::set_replay_gain(self.rg.0, self.rg.1);
+                self.say(["REPLAYGAIN: OFF", "REPLAYGAIN: TRACK", "REPLAYGAIN: ALBUM"][self.rg.0.min(2) as usize]);
+            }
+            id if id.starts_with("rglevel:") => {
+                self.rg.1 = id[8..].parse().unwrap_or(0.0);
+                gamp_audio::set_replay_gain(self.rg.0, self.rg.1);
+                self.say_f("REPLAYGAIN LEVEL: {} DB", &[&format!("{:+}", self.rg.1)]);
+            }
             "opt:elapsed" => self.main.show_remaining = false,
             "opt:remaining" => self.main.show_remaining = true,
             "play:prev" => self.step(false),
@@ -2602,8 +2780,8 @@ impl App {
             },
             Key::Named(NamedKey::Space) if self.player.status().state == State::Stopped => self.play(),
             Key::Named(NamedKey::Space) => self.pause(),
-            Key::Named(NamedKey::ArrowLeft) => self.seek_by(-5.0),
-            Key::Named(NamedKey::ArrowRight) => self.seek_by(5.0),
+            Key::Named(NamedKey::ArrowLeft) => self.seek_by(if self.modifiers.shift_key() { -30.0 } else { -5.0 }),
+            Key::Named(NamedKey::ArrowRight) => self.seek_by(if self.modifiers.shift_key() { 30.0 } else { 5.0 }),
             Key::Named(NamedKey::ArrowUp) if k == Kind::Playlist => self.pl_cursor(-1),
             Key::Named(NamedKey::ArrowDown) if k == Kind::Playlist => self.pl_cursor(1),
             Key::Named(NamedKey::ArrowUp) => self.set_volume(self.main.volume + 0.02, false),
@@ -3136,6 +3314,83 @@ mod tests {
         assert_eq!(app.ids.len(), before);
         app.menu_action("opt:stopafter", None);
         assert!(!app.stop_after);
+    }
+
+    #[test]
+    fn a_cue_sheet_plays_as_tracks_of_one_file() {
+        let dir = std::env::temp_dir().join(format!("gamp-cue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        tone(&dir.join("album.wav"), 3);
+        std::fs::write(dir.join("album.cue"), "PERFORMER \"Band\"\nFILE \"album.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"One\"\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    TITLE \"Two\"\n    INDEX 01 00:01:00\n  TRACK 03 AUDIO\n    TITLE \"Three\"\n    INDEX 01 00:02:00\n").unwrap();
+        // The folder shows the sheet's tracks, not the whole file again.
+        assert_eq!(playlist::expand(std::slice::from_ref(&dir)), vec![dir.join("album.cue")]);
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.join("album.cue")], true);
+        let titles: Vec<String> = app.playlist.entries.iter().map(|e| e.display()).collect();
+        assert_eq!(titles, ["Band - One", "Band - Two", "Band - Three"]);
+        assert_eq!(app.playlist.entries[1].duration, Some(1.0));
+        assert!(app.m3u().contains("#EXTGAMP-PART:1.000,2.000"));
+        // It plays on from one into the next, each row's time from its own start.
+        let mut seen = vec![];
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline && app.main.state != PlayState::Stopped || seen.is_empty() {
+            app.tick();
+            if app.main.state == PlayState::Playing {
+                assert!(app.main.elapsed < 1.3, "row {} at {}", app.playlist.current, app.main.elapsed);
+                if seen.last() != Some(&app.playlist.current) {
+                    seen.push(app.playlist.current);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(seen, [0, 1, 2]);
+        // A row picked by hand starts at its place in the file.
+        app.play_index(1);
+        settle(&mut app);
+        let s = app.player.status();
+        assert!(s.position >= 1.0 && s.position < 1.9, "{}", s.position);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// GAMP_TEST_BOOK=<folder with book.m4b and Audiobooks/book.mp3, three 30 s chapters>.
+    #[test]
+    #[ignore]
+    fn an_audiobook_opens_in_chapters_and_plays_faster() {
+        let dir = PathBuf::from(std::env::var("GAMP_TEST_BOOK").unwrap());
+        for f in ["book.m4b", "Audiobooks/book.mp3"] {
+            let rows = crate::longform::entries(&dir.join(f));
+            let titles: Vec<&str> = rows.iter().map(|e| e.title.as_str()).collect();
+            assert_eq!(titles, ["Opening", "The Middle", "The End"], "{f}");
+            assert!(rows.iter().all(|e| e.spoken), "{f}");
+            assert!((rows[1].start - 30.0).abs() < 0.1 && rows[1].duration.is_some_and(|d| (d - 30.0).abs() < 0.2), "{f}: {:?}", rows[1]);
+        }
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.open_files(vec![dir.join("book.m4b")], true);
+        app.play_index(0);
+        settle(&mut app);
+        // Book seconds heard in two seconds, at 1x and then at 2x.
+        let mut heard = |app: &mut App| {
+            let (a, t) = (app.player.status().position, Instant::now());
+            while t.elapsed() < Duration::from_secs(2) {
+                app.tick();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            app.player.status().position - a
+        };
+        let normal = heard(&mut app);
+        app.menu_action("speed:2", None);
+        settle(&mut app);
+        let fast = heard(&mut app);
+        assert!((1.6..2.4).contains(&(fast / normal)), "{normal} then {fast}");
+        // On into the next chapter, its time from its own start.
+        app.seek(28.0);
+        let t = Instant::now();
+        while app.playlist.current == 0 && t.elapsed() < Duration::from_secs(30) {
+            app.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(app.playlist.current, 1);
+        assert!(app.main.elapsed < 2.0, "{}", app.main.elapsed);
     }
 
     #[test]

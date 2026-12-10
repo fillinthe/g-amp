@@ -2,6 +2,19 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+Audiobooks, podcasts and the classic extras.
+
+- **Audiobooks:** Local Media has an Audiobooks section (.m4b files, a folder named Audiobooks, or books tagged Audiobook), apart from your music. A book opens as its chapters (M4B, M4A and MP3 chapters), one per playlist row.
+- **Picks up where you left off:** audiobooks, podcast episodes and anything over 20 minutes go on from where you stopped. Episodes heard to the end are dimmed in the Media Library, and ones you're part way through show the time still to go.
+- **Speed for podcasts and audiobooks** (Playback › Speed, 0.75× to 3×), with voices at their normal pitch. Music always plays at normal speed. Shift+Left and Shift+Right jump 30 seconds.
+- **Crossfade** (Options › Crossfade, 2 to 10 seconds). Never between chapters or episodes.
+- **ReplayGain settings** (Options › ReplayGain): off, track or album, and a level from −6 to +6 dB.
+- **CUE sheets:** an album ripped to one file with a .cue plays as its tracks. Opening the folder shows the tracks, not the big file.
+- **Album art in Now Playing** (Control Center, AirPods, the Windows media overlay), from the file or a cover.jpg beside it.
+- **Scrobbling to ListenBrainz** (Media Library › Settings › Scrobbling: paste your user token). Music only, never radio, podcasts or audiobooks.
+
 ## 0.3.35 (2026-12-10)
 
 One Mac download.

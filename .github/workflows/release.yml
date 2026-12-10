@@ -62,6 +62,11 @@ jobs:
       - name: Package
         working-directory: apps/gamp
         shell: bash
+        # Last.fm and Discord app ids, when the repository has them (else those features stay hidden).
+        env:
+          GAMP_LASTFM_KEY: ${{ secrets.GAMP_LASTFM_KEY }}
+          GAMP_LASTFM_SECRET: ${{ secrets.GAMP_LASTFM_SECRET }}
+          GAMP_DISCORD_ID: ${{ secrets.GAMP_DISCORD_ID }}
         run: cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }}
       # The linker only signs the program, not the app around it; a
       # downloaded app signed like that is "damaged" to macOS, with no Open

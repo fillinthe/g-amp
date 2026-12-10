@@ -4,6 +4,7 @@
 
 use crossbeam_channel::Receiver;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
@@ -349,23 +350,41 @@ fn short(to: &symphonia::core::formats::SeekedTo) -> u64 {
     to.required_ts.get().saturating_sub(to.actual_ts.get()).max(0) as u64
 }
 
-/// The track's ReplayGain as a factor, held under its peak so it never
+/// ReplayGain: 0 off, 1 track, 2 album (track when a file has no album
+/// gain); the level adjustment in tenths of a dB. Read when a file opens.
+static RG_MODE: AtomicU8 = AtomicU8::new(1);
+static RG_PREAMP: AtomicI32 = AtomicI32::new(0);
+
+pub fn set_replay_gain(mode: u8, preamp_db: f32) {
+    RG_MODE.store(mode.min(2), Ordering::Relaxed);
+    RG_PREAMP.store((preamp_db.clamp(-15.0, 15.0) * 10.0).round() as i32, Ordering::Relaxed);
+}
+
+/// The file's ReplayGain as a factor, held under its peak so it never
 /// clips. Tag names vary in case (TXXX frames, MP4 freeform atoms), so
 /// they're matched by name as well as by symphonia's standard key.
 fn replay_gain(tags: &[Tag]) -> f32 {
-    let find = |peak: bool, name: &str| {
+    let mode = RG_MODE.load(Ordering::Relaxed);
+    if mode == 0 {
+        return 1.0;
+    }
+    let find = |name: &str| {
         tags.iter()
             .find_map(|t| match &t.std {
-                Some(StandardTag::ReplayGainTrackGain(v)) if !peak => Some(v.to_string()),
-                Some(StandardTag::ReplayGainTrackPeak(v)) if peak => Some(v.to_string()),
+                Some(StandardTag::ReplayGainTrackGain(v)) if name == "replaygain_track_gain" => Some(v.to_string()),
+                Some(StandardTag::ReplayGainTrackPeak(v)) if name == "replaygain_track_peak" => Some(v.to_string()),
+                Some(StandardTag::ReplayGainAlbumGain(v)) if name == "replaygain_album_gain" => Some(v.to_string()),
+                Some(StandardTag::ReplayGainAlbumPeak(v)) if name == "replaygain_album_peak" => Some(v.to_string()),
                 _ => t.raw.key.to_ascii_lowercase().ends_with(name).then(|| t.raw.value.to_string()),
             })
             .and_then(|v| v.split_whitespace().next()?.parse::<f32>().ok())
             .filter(|v| v.is_finite())
     };
-    let Some(db) = find(false, "replaygain_track_gain") else { return 1.0 };
+    let album = (mode == 2).then(|| find("replaygain_album_gain").map(|g| (g, find("replaygain_album_peak")))).flatten();
+    let Some((db, peak)) = album.or_else(|| find("replaygain_track_gain").map(|g| (g, find("replaygain_track_peak")))) else { return 1.0 };
+    let db = db + RG_PREAMP.load(Ordering::Relaxed) as f32 / 10.0;
     let gain = 10f32.powf(db.clamp(-24.0, 12.0) / 20.0);
-    match find(true, "replaygain_track_peak") {
+    match peak {
         Some(peak) if peak > 0.0 => gain.min(1.0 / peak),
         _ => gain,
     }
@@ -406,5 +425,15 @@ mod tests {
         let g = replay_gain(&[tag("----:com.apple.iTunes:REPLAYGAIN_TRACK_GAIN", "+6.0 dB"), tag("REPLAYGAIN_TRACK_PEAK", "0.8")]);
         assert!((g - 1.25).abs() < 0.001, "{g}");
         assert_eq!(replay_gain(&[tag("REPLAYGAIN_TRACK_GAIN", "loud")]), 1.0);
+        // Album mode, the level, and off (one test: the setting is global).
+        let both = [tag("REPLAYGAIN_TRACK_GAIN", "-6.02 dB"), tag("REPLAYGAIN_ALBUM_GAIN", "-12.04 dB")];
+        set_replay_gain(2, 0.0);
+        assert!((replay_gain(&both) - 0.25).abs() < 0.01);
+        assert!((replay_gain(&both[..1]) - 0.5).abs() < 0.01, "no album gain: the track's");
+        set_replay_gain(1, 6.02);
+        assert!((replay_gain(&both) - 1.0).abs() < 0.01);
+        set_replay_gain(0, 0.0);
+        assert_eq!(replay_gain(&both), 1.0);
+        set_replay_gain(1, 0.0);
     }
 }
