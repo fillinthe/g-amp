@@ -119,7 +119,22 @@ impl Frame {
 
 /// `c` without its accent, for the skin's A-to-Z font.
 pub(crate) fn plain(c: char) -> char {
-    const FROM: &str = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖòóôõöÙÚÛÜùúûüÝýÿßĄąĆćĘęŁłŃńŚśŹźŻżĞğİıŞş";
-    const TO: &str = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOoooooUUUUuuuuYyysAaCcEeLlNnSsZzZzGgIiSs";
+    const FROM: &str = "ÀÁÂÃÄÅàáâãäåÇçÈÉÊËèéêëÌÍÎÏìíîïÑñÒÓÔÕÖòóôõöÙÚÛÜùúûüÝýÿßĄąĆćĘęŁłŃńŚśŹźŻżĞğİıŞşĂăĐđƠơƯưĨĩŨũ";
+    const TO: &str = "AAAAAAaaaaaaCcEEEEeeeeIIIIiiiiNnOOOOOoooooUUUUuuuuYyysAaCcEeLlNnSsZzZzGgIiSsAaDdOoUuIiUu";
+    // Vietnamese: Ạ..ỹ come in upper/lower pairs, A×12, E×8, I×2, O×12, U×7, Y×4.
+    if ('\u{1EA0}'..='\u{1EF9}').contains(&c) {
+        let i = (c as u32 - 0x1EA0) / 2;
+        let base = [(12, 'A'), (20, 'E'), (22, 'I'), (34, 'O'), (41, 'U'), (45, 'Y')].iter().find(|(end, _)| i < *end).map_or('A', |b| b.1);
+        return if c as u32 % 2 == 0 { base } else { base.to_ascii_lowercase() };
+    }
     FROM.chars().position(|f| f == c).and_then(|i| TO.chars().nth(i)).unwrap_or(c)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn vietnamese_letters_lose_their_marks_for_skin_fonts() {
+        let s: String = "Tiếng Việt Đường ƯỚC ỹ Ạ ẠẶ Ẹ Ỉ Ọ Ụ Ỵ".chars().map(super::plain).collect();
+        assert_eq!(s, "Tieng Viet Duong UOC y A AA E I O U Y");
+    }
 }

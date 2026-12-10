@@ -6,6 +6,8 @@ What changed in each Gamp release. Downloads are on the Releases page.
 
 Audiobooks, podcasts and the classic extras.
 
+- Gamp speaks Vietnamese (Tiếng Việt), in the app and the web player.
+
 - **Audiobooks:** Local Media has an Audiobooks section (.m4b files, a folder named Audiobooks, or books tagged Audiobook), apart from your music. A book opens as its chapters (M4B, M4A and MP3 chapters), one per playlist row.
 - **Picks up where you left off:** audiobooks, podcast episodes and anything over 20 minutes go on from where you stopped. Episodes heard to the end are dimmed in the Media Library, and ones you're part way through show the time still to go.
 - **Speed for podcasts and audiobooks** (Playback › Speed, 0.75× to 3×), with voices at their normal pitch. Music always plays at normal speed. Shift+Left and Shift+Right jump 30 seconds.

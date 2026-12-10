@@ -18,12 +18,13 @@ pub const LANGS: &[(&str, &str)] = &[
     ("pl", "Polski"),
     ("pt-BR", "Português (Brasil)"),
     ("tr", "Türkçe"),
+    ("vi", "Tiếng Việt"),
     ("ja", "日本語"),
     ("ko", "한국어"),
     ("zh-CN", "简体中文"),
 ];
 
-const FILES: [&str; 12] = [
+const FILES: [&str; 13] = [
     "",
     include_str!("../../../assets/lang/de.tsv"),
     include_str!("../../../assets/lang/es.tsv"),
@@ -33,6 +34,7 @@ const FILES: [&str; 12] = [
     include_str!("../../../assets/lang/pl.tsv"),
     include_str!("../../../assets/lang/pt-BR.tsv"),
     include_str!("../../../assets/lang/tr.tsv"),
+    include_str!("../../../assets/lang/vi.tsv"),
     include_str!("../../../assets/lang/ja.tsv"),
     include_str!("../../../assets/lang/ko.tsv"),
     include_str!("../../../assets/lang/zh-CN.tsv"),
@@ -119,6 +121,7 @@ mod tests {
         assert_eq!(matching("zh-Hans-CN"), "zh-CN");
         assert_eq!(matching("ko-KR"), "ko");
         assert_eq!(matching("tr_TR"), "tr");
+        assert_eq!(matching("vi-VN"), "vi");
         assert_eq!(matching("sv-SE"), "en");
         assert_eq!(fill("{} of {}", &[&1, &5]), "1 of 5");
         assert_eq!(fill("{1}の{0}", &[&"a", &"b"]), "bのa");
