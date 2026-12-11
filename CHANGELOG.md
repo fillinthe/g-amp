@@ -2,10 +2,14 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
-## Unreleased
+## 0.3.37 (2026-12-11)
+
+Keyboard shortcuts you can change, and a tidier Windows installer.
 
 - **Keyboard shortcuts you can change:** Options › Keyboard shortcuts… (or Media Library › Settings) lists every command with its key. Click Change and press the new keys; a key another command has is offered with "Use it here instead". Reset one or all to the defaults. Menus show your keys, the Mac way (⌥⇧⌘) on a Mac.
 - Option (Alt) shortcuts such as Alt+E and Alt+G now work on a Mac.
+- **Windows installer:** new installs go to your user's Programs folder (no administrator prompt; an existing copy stays where it is), installing over an older Gamp just updates it, and uninstalling also lets go of the file types Gamp opened.
+- Each release lists its files' checksums in SHA256SUMS.txt.
 
 ## 0.3.36 (2026-12-10)
 

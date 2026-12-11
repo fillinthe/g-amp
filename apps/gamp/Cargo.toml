@@ -89,6 +89,7 @@ section = "sound"
 
 [package.metadata.packager.nsis]
 installMode = "currentUser"
+template = "packaging/nsis/installer.nsi"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
