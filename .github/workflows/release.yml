@@ -97,7 +97,7 @@ jobs:
           $setup = (Get-ChildItem target/packages/*.exe | Select-Object -First 1).FullName
           $p = Start-Process $setup -ArgumentList '/S' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "setup exited $($p.ExitCode)" }
-          $exe = "$env:LOCALAPPDATA\Gamp\gamp.exe"
+          $exe = "$env:LOCALAPPDATA\Programs\Gamp\gamp.exe"
           $p = Start-Process $exe -ArgumentList '--selftest' -RedirectStandardOutput out.txt -RedirectStandardError err.txt -PassThru -Wait
           Get-Content out.txt, err.txt
           if ($p.ExitCode -ne 0) { throw "self-check exited $($p.ExitCode)" }
