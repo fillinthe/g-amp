@@ -403,3 +403,24 @@ ListenBrainz didn't accept that token.	ListenBrainz がそのトークンを受�
 Sign in to Last.fm again.	Last.fm にもう一度サインインしてください。
 Approve Gamp on the Last.fm page first, then try again.	先に Last.fm のページで Gamp を許可してから、もう一度お試しください。
 Last.fm isn't available in this build of Gamp.	このバージョンの Gamp では Last.fm を使えません。
+Windows	ウィンドウ
+None	なし
+Find a command	コマンドを検索
+Reset all to defaults	すべて初期設定に戻す
+Change	変更
+Clear	クリア
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	「変更」をクリックして新しいキーを押してください（Esc で取り消し）。キーボードやヘッドホンのメディアキーは常に使えます。
+{}: press the new keys…	{}：新しいキーを押してください…
+{} is used by {}.	{} は {} で使われています。
+Use it here instead	ここで使う
+{} belongs to the system. Try another.	{} はシステムが使用しています。別のキーを選んでください。
+Keyboard shortcuts	キーボードショートカット
+Keyboard shortcuts…	キーボードショートカット…
+Play / Pause	再生 / 一時停止
+Fade out and stop	フェードアウトして停止
+Volume up	音量を上げる
+Volume down	音量を下げる
+Bigger	大きく
+Smaller	小さく
+Normal size	標準サイズ
+Time elapsed / remaining	経過時間 / 残り時間

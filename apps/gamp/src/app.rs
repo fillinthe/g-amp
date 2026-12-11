@@ -123,6 +123,15 @@ pub struct App {
     /// The language picked in Options › Language (none: the system's).
     pub lang: Option<String>,
     pub modifiers: ModifiersState,
+    /// Keyboard shortcuts, the person's own where changed.
+    pub keys: crate::keys::Keys,
+    /// The key pressed without Shift or Option's letters (for shortcuts).
+    pub bare_key: Option<Key>,
+    /// Settings › Keyboard shortcuts: the command waiting for its new key,
+    /// and a key another command has (command, key).
+    pub key_capture: Option<String>,
+    pub key_clash: Option<(String, String)>,
+    pub key_note: String,
     pub(crate) drag: Option<Drag>,
     pub(crate) resize: Option<Resize>,
     /// The displays, and where the windows docked to the main window sit
@@ -266,6 +275,11 @@ impl App {
             stats_told: false,
             stats_off: false,
             modifiers: ModifiersState::empty(),
+            keys: Default::default(),
+            bare_key: None,
+            key_capture: None,
+            key_clash: None,
+            key_note: String::new(),
             drag: None,
             resize: None,
             docked: Default::default(),
@@ -2288,7 +2302,7 @@ impl App {
 
     pub fn main_menu(&self) -> Vec<Item> {
         let museum = self.data_dir.join(crate::library::MUSEUM_DIR);
-        let mut skins = vec![Item::action("skin:load", "Load skin…"), Item::action("skin:museum", "Skin Museum…").shortcut("Alt+S"), Item::action("skin:surprise", "Surprise me")];
+        let mut skins = vec![Item::action("skin:load", "Load skin…"), Item::action("skin:museum", "Skin Museum…"), Item::action("skin:surprise", "Surprise me")];
         // A museum skin you like: keep it in this menu.
         if self.skin_path.as_ref().is_some_and(|p| p.starts_with(&museum)) {
             skins.push(Item::action("skin:keep", "Keep this skin"));
@@ -2308,27 +2322,27 @@ impl App {
             }),
             Item::submenu("Donate", vec![Item::action("donate", "Donate…"), Item::action("donate:hide", "Hide this")]),
             Item::Separator,
-            Item::action("open:file", "Play file…").shortcut("L"),
-            Item::action("open:folder", "Play folder…").shortcut("Shift+L"),
-            Item::action("jump", "Jump to file…").shortcut("J"),
-            Item::action("info", "File info…").shortcut("Alt+3"),
+            Item::action("open:file", "Play file…"),
+            Item::action("open:folder", "Play folder…"),
+            Item::action("jump", "Jump to file…"),
+            Item::action("info", "File info…"),
             Item::Separator,
             Item::action("win:main", "Main window").checked(true),
-            Item::action("win:playlist", "Playlist editor").checked(self.main.playlist_open).shortcut("Alt+E"),
-            Item::action("win:eq", "Equalizer").checked(self.main.eq_open).shortcut("Alt+G"),
-            Item::action("win:vis", "G-Drop visualizer").checked(self.drop_visible()).shortcut("Alt+K"),
-            Item::action("win:library", "Media Library").checked(self.wins.get(&Kind::Library).is_some_and(|w| w.visible)).shortcut("Alt+L"),
-            Item::action("win:gather", "Gather windows").shortcut("Alt+W"),
+            Item::action("win:playlist", "Playlist editor").checked(self.main.playlist_open),
+            Item::action("win:eq", "Equalizer").checked(self.main.eq_open),
+            Item::action("win:vis", "G-Drop visualizer").checked(self.drop_visible()),
+            Item::action("win:library", "Media Library").checked(self.wins.get(&Kind::Library).is_some_and(|w| w.visible)),
+            Item::action("win:gather", "Gather windows"),
             Item::Separator,
             Item::submenu("Skins", skins),
             Item::submenu(
                 "Options",
                 vec![
-                    Item::action("opt:top", "Always on top").checked(self.on_top).shortcut("Ctrl+A"),
-                    Item::action("opt:double", "Double size").checked(self.size == 2.0).shortcut("Ctrl+D"),
+                    Item::action("opt:top", "Always on top").checked(self.on_top),
+                    Item::action("opt:double", "Double size").checked(self.size == 2.0),
                     Item::submenu("Size", SIZES.iter().map(|&(z, label)| Item::action(format!("size:{z}"), label).checked(self.size == z)).collect()),
                     Item::Separator,
-                    Item::action("opt:stopafter", "Stop after current track").checked(self.stop_after).shortcut("Ctrl+V"),
+                    Item::action("opt:stopafter", "Stop after current track").checked(self.stop_after),
                     Item::submenu(self.sleep_label(), [0, 15, 30, 45, 60, 90].iter().map(|&m| Item::action(format!("sleep:{m}"), if m == 0 { "Off".to_owned() } else { tf("{} minutes", &[&m]) }).checked(m == 0 && self.sleep_at.is_none())).collect()),
                     Item::submenu("Crossfade", [0.0f32, 2.0, 4.0, 6.0, 8.0, 10.0].iter().map(|&x| Item::action(format!("xfade:{x}"), if x == 0.0 { "Off".to_owned() } else { tf("{} seconds", &[&x]) }).checked(self.crossfade == x)).collect()),
                     Item::submenu("ReplayGain", {
@@ -2350,6 +2364,7 @@ impl App {
                         langs.extend(gamp_ui::lang::LANGS.iter().map(|&(code, name)| Item::action(format!("lang:{code}"), name).checked(self.lang.as_deref() == Some(code))));
                         langs
                     }),
+                    Item::action("keys:open", "Keyboard shortcuts…"),
                     Item::action("donate", "Donate…"),
                     Item::Separator,
                     Item::action("discord", "Show what's playing in Discord").checked(self.social.accounts.discord),
@@ -2360,20 +2375,20 @@ impl App {
             Item::submenu(
                 "Playback",
                 vec![
-                    Item::action("play:prev", "Previous").shortcut("Z"),
-                    Item::action("play:play", "Play").shortcut("X"),
-                    Item::action("play:pause", "Pause").shortcut("C"),
-                    Item::action("play:stop", "Stop").shortcut("V"),
-                    Item::action("play:next", "Next").shortcut("B"),
+                    Item::action("play:prev", "Previous"),
+                    Item::action("play:play", "Play"),
+                    Item::action("play:pause", "Pause"),
+                    Item::action("play:stop", "Stop"),
+                    Item::action("play:next", "Next"),
                     Item::Separator,
-                    Item::action("play:back", "Back 5 seconds").shortcut("Left"),
-                    Item::action("play:fwd", "Forward 5 seconds").shortcut("Right"),
-                    Item::action("play:back30", "Back 30 seconds").shortcut("Shift+Left"),
-                    Item::action("play:fwd30", "Forward 30 seconds").shortcut("Shift+Right"),
+                    Item::action("play:back", "Back 5 seconds"),
+                    Item::action("play:fwd", "Forward 5 seconds"),
+                    Item::action("play:back30", "Back 30 seconds"),
+                    Item::action("play:fwd30", "Forward 30 seconds"),
                     Item::submenu("Speed (podcasts and audiobooks)", SPEEDS.iter().map(|&x| Item::action(format!("speed:{x}"), format!("{x}×")).checked(self.speed == x)).collect()),
                     Item::Separator,
-                    Item::action("play:repeat", "Repeat").checked(self.main.repeat).shortcut("R"),
-                    Item::action("play:shuffle", "Shuffle").checked(self.main.shuffle).shortcut("S"),
+                    Item::action("play:repeat", "Repeat").checked(self.main.repeat),
+                    Item::action("play:shuffle", "Shuffle").checked(self.main.shuffle),
                 ],
             ),
             Item::submenu("Visualization", self.vis_menu()),
@@ -2476,7 +2491,8 @@ impl App {
         self.push_menu(items, at, el);
     }
 
-    fn push_menu(&mut self, items: Vec<Item>, at: (i32, i32), el: Option<&ActiveEventLoop>) {
+    fn push_menu(&mut self, mut items: Vec<Item>, at: (i32, i32), el: Option<&ActiveEventLoop>) {
+        self.key_hints(&mut items);
         let z = self.zoom();
         // Kept on the display it opens on: too long a list goes on in "More",
         // and one past the bottom or right edge moves up or left.
@@ -2607,6 +2623,7 @@ impl App {
                 }
             }
             "opt:top" => self.toggle_on_top(),
+            "keys:open" => self.keys_open(),
             "lang:auto" => self.set_lang(None),
             other if other.starts_with("lang:") => self.set_lang(Some(other["lang:".len()..].to_owned())),
             "opt:double" => self.toggle_double(),
@@ -2642,6 +2659,15 @@ impl App {
             "opt:elapsed" => self.main.show_remaining = false,
             "opt:remaining" => self.main.show_remaining = true,
             "play:prev" => self.step(false),
+            "play:toggle" if self.player.status().state == State::Stopped => self.play(),
+            "play:toggle" => self.pause(),
+            "play:fadestop" => self.fade_stop(),
+            "vol:up" => self.set_volume(self.main.volume + 0.02, false),
+            "vol:down" => self.set_volume(self.main.volume - 0.02, false),
+            "opt:time" => self.main.show_remaining = !self.main.show_remaining,
+            "zoom:in" => self.zoom_step(1),
+            "zoom:out" => self.zoom_step(-1),
+            "zoom:reset" => self.zoom_step(-100),
             "play:play" => self.play(),
             "play:pause" => self.pause(),
             "play:stop" => self.stop(),
@@ -2711,18 +2737,35 @@ impl App {
 
     // ---- keys -----------------------------------------------------------------
 
+    /// Each menu item shows its command's key (the person's own).
+    fn key_hints(&self, items: &mut [Item]) {
+        for i in items {
+            match i {
+                Item::Action { id, shortcut, .. } => *shortcut = crate::keys::show(&self.keys.key(id)),
+                Item::Submenu { items, .. } => self.key_hints(items),
+                _ => {}
+            }
+        }
+    }
+
     /// Winamp's keys, in any of the windows.
     pub fn key(&mut self, k: Kind, key: &Key, text: Option<&str>) {
-        // Size keys work in every window, even while typing in a field.
-        if self.modifiers.control_key() || self.modifiers.super_key() {
-            if let Key::Character(c) = key {
-                match c.as_str() {
-                    "=" | "+" => return self.zoom_step(1),
-                    "-" => return self.zoom_step(-1),
-                    "0" => return self.zoom_step(-100),
-                    _ => {}
-                }
+        let bare = self.bare_key.take();
+        let combo = crate::keys::combo(self.modifiers, bare.as_ref().unwrap_or(key));
+        // Settings › Keyboard shortcuts is waiting for a new key.
+        if self.key_capture.is_some() {
+            if matches!(key, Key::Named(NamedKey::Escape)) {
+                return self.key_pick(None);
             }
+            if let Some(c) = &combo {
+                self.key_pick(Some(c));
+            }
+            return;
+        }
+        let cmd = combo.as_deref().and_then(|c| self.keys.command(c));
+        // Size keys work in every window, even while typing in a field.
+        if let Some(z @ ("zoom:in" | "zoom:out" | "zoom:reset")) = cmd {
+            return self.menu_action(z, None);
         }
         if k == Kind::Library && self.lib_key(key, text) {
             return;
@@ -2739,7 +2782,6 @@ impl App {
             return self.info_key(key, text);
         }
         let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
-        let alt = self.modifiers.alt_key();
         if !self.menus.is_empty() && matches!(key, Key::Named(NamedKey::Escape)) {
             self.close_menus();
             return;
@@ -2750,49 +2792,32 @@ impl App {
             }
             return;
         }
-        match key {
-            Key::Character(c) => match c.to_lowercase().as_str() {
-                "w" if alt => self.gather(),
-                "q" if self.modifiers.super_key() => self.quit = true,
-                "l" if alt => self.toggle_window(Kind::Library),
-                "s" if alt => self.skin_museum(),
-                "k" if alt || (ctrl && self.modifiers.shift_key()) => self.toggle_window(Kind::Vis),
-                "e" if alt => self.toggle_window(Kind::Playlist),
-                "g" if alt => self.toggle_window(Kind::Eq),
-                "a" if ctrl && k == Kind::Playlist => self.pl.selected = (0..self.playlist.entries.len()).collect(),
-                "a" if ctrl => self.toggle_on_top(),
-                "d" if ctrl => self.toggle_double(),
-                "t" if ctrl => self.main.show_remaining = !self.main.show_remaining,
-                "z" => self.step(false),
-                "x" => self.play(),
-                "c" => self.pause(),
-                "v" if ctrl => self.toggle_stop_after(),
-                "v" if self.modifiers.shift_key() => self.fade_stop(),
-                "v" => self.stop(),
-                "b" => self.step(true),
-                "l" if self.modifiers.shift_key() => self.pick_folder(true),
-                "l" => self.pick_files(true),
-                "s" => self.set_shuffle(!self.main.shuffle),
-                "r" => self.set_repeat(!self.main.repeat),
-                "j" => self.jump_toggle(),
-                "3" if alt => self.info_show_selected(),
-                _ => {}
-            },
-            Key::Named(NamedKey::Space) if self.player.status().state == State::Stopped => self.play(),
-            Key::Named(NamedKey::Space) => self.pause(),
-            Key::Named(NamedKey::ArrowLeft) => self.seek_by(if self.modifiers.shift_key() { -30.0 } else { -5.0 }),
-            Key::Named(NamedKey::ArrowRight) => self.seek_by(if self.modifiers.shift_key() { 30.0 } else { 5.0 }),
-            Key::Named(NamedKey::ArrowUp) if k == Kind::Playlist => self.pl_cursor(-1),
-            Key::Named(NamedKey::ArrowDown) if k == Kind::Playlist => self.pl_cursor(1),
-            Key::Named(NamedKey::ArrowUp) => self.set_volume(self.main.volume + 0.02, false),
-            Key::Named(NamedKey::ArrowDown) => self.set_volume(self.main.volume - 0.02, false),
-            Key::Named(NamedKey::Delete | NamedKey::Backspace) if k == Kind::Playlist => self.remove_selected(),
-            Key::Named(NamedKey::Enter) if k == Kind::Playlist => {
-                if let Some(i) = self.pl.selected.iter().next().copied() {
-                    self.play_index(i);
+        // The playlist's own keys come first.
+        if k == Kind::Playlist {
+            match key {
+                Key::Character(c) if ctrl && c.eq_ignore_ascii_case("a") => {
+                    self.pl.selected = (0..self.playlist.entries.len()).collect();
+                    return self.mark_all();
                 }
+                Key::Named(NamedKey::ArrowUp) if !ctrl => return self.pl_cursor(-1),
+                Key::Named(NamedKey::ArrowDown) if !ctrl => return self.pl_cursor(1),
+                Key::Named(NamedKey::Delete | NamedKey::Backspace) => {
+                    self.remove_selected();
+                    return self.mark_all();
+                }
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(i) = self.pl.selected.iter().next().copied() {
+                        self.play_index(i);
+                    }
+                    return self.mark_all();
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        if matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("q")) && self.modifiers.super_key() {
+            self.quit = true;
+        } else if let Some(id) = cmd {
+            self.menu_action(id, None);
         }
         self.mark_all();
     }
@@ -3255,6 +3280,46 @@ mod tests {
         again.load_session();
         assert!(!again.drop.engine.auto);
         assert_eq!(again.drop.engine.current(), 5);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn a_changed_shortcut_works_shows_in_the_menu_and_is_kept() {
+        let mut app = App::new(OutputKind::Null, None).unwrap();
+        app.data_dir = std::env::temp_dir().join(format!("gamp-keys-{}", std::process::id()));
+        // Settings › Keyboard shortcuts: Shuffle gets R, which Repeat has.
+        app.menu_action("keys:open", None);
+        app.lib_form_action("keys:set:play:shuffle");
+        app.key(Kind::Library, &Key::Character("r".into()), Some("r"));
+        assert!(app.key_clash.is_some());
+        app.lib_form_action("keys:steal");
+        assert_eq!((app.keys.key("play:shuffle"), app.keys.key("play:repeat")), ("R".to_owned(), String::new()));
+        let shuffle = app.main.shuffle;
+        app.key(Kind::Main, &Key::Character("r".into()), Some("r"));
+        assert_eq!((app.main.shuffle, app.main.repeat), (!shuffle, false));
+        // Option's letters on a Mac: the key without modifiers is what counts.
+        let open = app.main.playlist_open;
+        app.modifiers = ModifiersState::ALT;
+        app.bare_key = Some(Key::Character("e".into()));
+        app.key(Kind::Main, &Key::Dead(Some('´')), None);
+        app.modifiers = ModifiersState::empty();
+        assert_eq!(app.main.playlist_open, !open);
+        let mut menu = app.main_menu();
+        app.key_hints(&mut menu);
+        fn find(items: &[Item], id: &str) -> Option<String> {
+            items.iter().find_map(|i| match i {
+                Item::Action { id: x, shortcut, .. } if x == id => Some(shortcut.clone()),
+                Item::Submenu { items, .. } => find(items, id),
+                _ => None,
+            })
+        }
+        assert_eq!(find(&menu, "play:shuffle").as_deref(), Some("R"));
+        assert_eq!(find(&menu, "play:repeat").as_deref(), Some(""));
+        app.save_session();
+        let mut again = App::new(OutputKind::Null, None).unwrap();
+        again.data_dir = app.data_dir.clone();
+        again.load_session();
+        assert_eq!(again.keys.key("play:shuffle"), "R");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 

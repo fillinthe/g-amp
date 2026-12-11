@@ -403,3 +403,24 @@ ListenBrainz didn't accept that token.	ListenBrainz 不接受这个令牌。
 Sign in to Last.fm again.	请重新登录 Last.fm。
 Approve Gamp on the Last.fm page first, then try again.	请先在 Last.fm 页面上批准 Gamp，然后再试一次。
 Last.fm isn't available in this build of Gamp.	此版本的 Gamp 无法使用 Last.fm。
+Windows	窗口
+None	无
+Find a command	查找命令
+Reset all to defaults	全部恢复默认
+Change	更改
+Clear	清除
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	点击“更改”，然后按下新的按键（Esc 取消）。键盘和耳机上的媒体键始终可用。
+{}: press the new keys…	{}：请按下新的按键…
+{} is used by {}.	{} 已被 {} 使用。
+Use it here instead	改用于此处
+{} belongs to the system. Try another.	{} 由系统保留，请换一个。
+Keyboard shortcuts	键盘快捷键
+Keyboard shortcuts…	键盘快捷键…
+Play / Pause	播放 / 暂停
+Fade out and stop	淡出并停止
+Volume up	调高音量
+Volume down	调低音量
+Bigger	放大
+Smaller	缩小
+Normal size	正常大小
+Time elapsed / remaining	已播放 / 剩余时间

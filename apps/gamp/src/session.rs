@@ -60,6 +60,8 @@ pub struct Session {
     /// ReplayGain: 0 off, 1 track, 2 album; set once (older sessions: track).
     pub rg_mode: Option<u8>,
     pub rg_level: f32,
+    /// Keyboard shortcuts changed in Settings (command id → key, "" = none).
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -156,6 +158,7 @@ impl App {
             position: self.resume_point(),
             searches: self.lib.recent.clone(),
             lang: self.lang.clone(),
+            keys: self.keys.custom.clone(),
         };
         if let Ok(json) = serde_json::to_vec_pretty(&s) {
             let path = self.data_dir.join(FILE);
@@ -199,6 +202,7 @@ impl App {
         gamp_audio::set_replay_gain(self.rg.0, self.rg.1);
         self.lib.recent = s.searches.clone();
         self.set_lang(s.lang.clone());
+        self.keys = crate::keys::Keys::load(s.keys.clone());
         self.main.vis_mode = match s.vis_mode {
             1 => gamp_ui::vis::VisMode::Oscilloscope,
             2 => gamp_ui::vis::VisMode::Off,

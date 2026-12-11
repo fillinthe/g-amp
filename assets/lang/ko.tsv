@@ -403,3 +403,24 @@ ListenBrainz didn't accept that token.	ListenBrainz가 그 토큰을 받아들�
 Sign in to Last.fm again.	Last.fm에 다시 로그인하세요.
 Approve Gamp on the Last.fm page first, then try again.	먼저 Last.fm 페이지에서 Gamp를 승인한 다음 다시 시도하세요.
 Last.fm isn't available in this build of Gamp.	이 버전의 Gamp에서는 Last.fm을 사용할 수 없습니다.
+Windows	창
+None	없음
+Find a command	명령 찾기
+Reset all to defaults	모두 기본값으로
+Change	변경
+Clear	지우기
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	변경을 누른 다음 새 키를 누르세요(Esc로 취소). 키보드와 헤드폰의 미디어 키는 항상 작동합니다.
+{}: press the new keys…	{}: 새 키를 누르세요…
+{} is used by {}.	{}은(는) {}에서 사용 중입니다.
+Use it here instead	여기에 사용
+{} belongs to the system. Try another.	{}은(는) 시스템 전용입니다. 다른 키를 고르세요.
+Keyboard shortcuts	키보드 단축키
+Keyboard shortcuts…	키보드 단축키…
+Play / Pause	재생 / 일시정지
+Fade out and stop	페이드아웃 후 정지
+Volume up	볼륨 크게
+Volume down	볼륨 작게
+Bigger	크게
+Smaller	작게
+Normal size	기본 크기
+Time elapsed / remaining	경과 시간 / 남은 시간

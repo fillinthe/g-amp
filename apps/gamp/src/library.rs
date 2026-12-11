@@ -100,6 +100,7 @@ impl Default for LibState {
             ("folder_path", "Or type a path", false),
             ("share", "smb://diskstation/music", false),
             ("sc_profile", "Your profile: soundcloud.com/you", false),
+            ("keys_find", "Find a command", false),
             ("lb_token", "ListenBrainz user token", true),
         ] {
             fields.insert(id.to_owned(), Field { placeholder: ph.into(), password: pw, ..Default::default() });
@@ -1051,6 +1052,99 @@ impl App {
         }
     }
 
+    // ---- keyboard shortcuts --------------------------------------------------------
+
+    fn keys_form(&mut self, f: &mut Vec<W>) {
+        use crate::keys::{show, COMMANDS};
+        f.push(W::Heading("Keyboard shortcuts".into()));
+        f.push(W::Text("Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.".into()));
+        f.push(W::Row(vec![self.field("keys_find"), W::button("keys:resetall", "Reset all to defaults")]));
+        let find = self.value("keys_find").to_lowercase();
+        let mut group = "";
+        for &(id, label, g, _) in COMMANDS {
+            let name = t(label);
+            if !find.is_empty() && !name.to_lowercase().contains(&find) && !t(g).to_lowercase().contains(&find) {
+                continue;
+            }
+            if g != group {
+                group = g;
+                f.push(W::Text(t(g).into()));
+            }
+            let k = self.keys.key(id);
+            let shown = if k.is_empty() { t("None").to_owned() } else { show(&k) };
+            if self.key_capture.as_deref() != Some(id) {
+                f.push(W::Item { id: format!("keys:set:{id}"), label: format!("{name}   {shown}"), button: "Change".into() });
+                continue;
+            }
+            f.push(W::Row(vec![W::Text(tf("{}: press the new keys…", &[&name])), W::button("keys:clear", "Clear"), W::Button { id: "keys:reset".into(), label: "Reset".into(), enabled: self.keys.custom.contains_key(id) }, W::button("keys:cancel", "Cancel")]));
+            if let Some((_, c)) = &self.key_clash {
+                let other = self.keys.command(c).map(crate::keys::label).unwrap_or_default();
+                f.push(W::Row(vec![W::Text(tf("{} is used by {}.", &[&show(c), &t(other)])), W::button("keys:steal", "Use it here instead")]));
+            } else if !self.key_note.is_empty() {
+                f.push(W::Text(self.key_note.clone()));
+            }
+        }
+    }
+
+    /// Options › Keyboard shortcuts…: Settings, at that section.
+    pub(crate) fn keys_open(&mut self) {
+        if !self.wins.get(&Kind::Library).is_some_and(|w| w.visible) {
+            self.toggle_window(Kind::Library);
+        }
+        self.lib_open(Page::Settings, true);
+        self.lib.view.form_scroll = lw::heading_scroll(&self.skin, &self.lib.view, "Keyboard shortcuts").unwrap_or(0);
+        self.mark(Kind::Library);
+    }
+
+    /// A key pressed while a command waits for one (None: Escape).
+    pub(crate) fn key_pick(&mut self, combo: Option<&str>) {
+        let Some(id) = self.key_capture.clone() else { return };
+        self.key_clash = None;
+        self.key_note.clear();
+        match combo {
+            None => self.key_capture = None,
+            Some(c) => match self.keys.set(&id, c, false) {
+                crate::keys::Pick::Done => self.key_capture = None,
+                crate::keys::Pick::Reserved => self.key_note = tf("{} belongs to the system. Try another.", &[&crate::keys::show(c)]),
+                crate::keys::Pick::Taken(_) => self.key_clash = Some((id, c.to_owned())),
+            },
+        }
+        self.lib_form();
+    }
+
+    fn key_action(&mut self, id: &str) -> bool {
+        let Some(rest) = id.strip_prefix("keys:") else { return false };
+        let cur = self.key_capture.clone().unwrap_or_default();
+        match rest {
+            "resetall" => self.keys.custom.clear(),
+            "clear" => {
+                self.keys.set(&cur, "", false);
+            }
+            "reset" => self.keys.reset(&cur),
+            "steal" => {
+                if let Some((cmd, c)) = self.key_clash.take() {
+                    self.keys.set(&cmd, &c, true);
+                }
+            }
+            "cancel" => {}
+            other => {
+                if let Some(cmd) = other.strip_prefix("set:") {
+                    self.key_capture = Some(cmd.to_owned());
+                    self.key_clash = None;
+                    self.key_note.clear();
+                    self.lib_focus(None);
+                    self.lib_form();
+                    return true;
+                }
+            }
+        }
+        self.key_capture = None;
+        self.key_clash = None;
+        self.key_note.clear();
+        self.lib_form();
+        true
+    }
+
     // ---- settings -----------------------------------------------------------------
 
     fn field(&self, id: &str) -> W {
@@ -1169,12 +1263,13 @@ impl App {
         }
         f.push(W::Heading("Skins".into()));
         f.push(W::Text("Drop any classic Winamp .wsz skin on the player, or right-click › Skins.".into()));
+        self.keys_form(&mut f);
         self.lib.view.form = Some(f);
         self.mark(Kind::Library);
     }
 
-    fn lib_form_action(&mut self, id: &str) {
-        if self.social_action(id) {
+    pub(crate) fn lib_form_action(&mut self, id: &str) {
+        if self.social_action(id) || self.key_action(id) {
             return;
         }
         let Some(b) = &self.backend else { return };

@@ -2,6 +2,11 @@
 
 What changed in each Gamp release. Downloads are on the Releases page.
 
+## Unreleased
+
+- **Keyboard shortcuts you can change:** Options › Keyboard shortcuts… (or Media Library › Settings) lists every command with its key. Click Change and press the new keys; a key another command has is offered with "Use it here instead". Reset one or all to the defaults. Menus show your keys, the Mac way (⌥⇧⌘) on a Mac.
+- Option (Alt) shortcuts such as Alt+E and Alt+G now work on a Mac.
+
 ## 0.3.36 (2026-12-10)
 
 Audiobooks, podcasts and the classic extras.

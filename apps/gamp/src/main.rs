@@ -15,6 +15,7 @@ mod drop;
 mod eqf;
 mod info;
 mod jump;
+mod keys;
 mod layout;
 mod library;
 mod longform;
@@ -145,7 +146,11 @@ impl ApplicationHandler<UserEvent> for Shell {
                 };
                 app.wheel(k, lines);
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => app.key(k, &event.logical_key, event.text.as_deref()),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                app.bare_key = Some(event.key_without_modifiers());
+                app.key(k, &event.logical_key, event.text.as_deref());
+            }
             WindowEvent::DroppedFile(path) => app.dropped(k, path),
             _ => {}
         }

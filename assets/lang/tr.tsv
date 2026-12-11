@@ -403,3 +403,24 @@ ListenBrainz didn't accept that token.	ListenBrainz bu jetonu kabul etmedi.
 Sign in to Last.fm again.	Last.fm'e yeniden giriş yapın.
 Approve Gamp on the Last.fm page first, then try again.	Önce Last.fm sayfasında Gamp'e izin verin, sonra yeniden deneyin.
 Last.fm isn't available in this build of Gamp.	Last.fm bu Gamp sürümünde kullanılamıyor.
+Windows	Pencereler
+None	Yok
+Find a command	Komut ara
+Reset all to defaults	Tümünü varsayılana döndür
+Change	Değiştir
+Clear	Temizle
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	Değiştir'e tıklayın, sonra yeni tuşlara basın (Esc iptal eder). Klavye ve kulaklık medya tuşları her zaman çalışır.
+{}: press the new keys…	{}: yeni tuşlara basın…
+{} is used by {}.	{} zaten {} için kullanılıyor.
+Use it here instead	Burada kullan
+{} belongs to the system. Try another.	{} sisteme ait. Başka birini deneyin.
+Keyboard shortcuts	Klavye kısayolları
+Keyboard shortcuts…	Klavye kısayolları…
+Play / Pause	Oynat / Duraklat
+Fade out and stop	Sesi azaltarak durdur
+Volume up	Sesi aç
+Volume down	Sesi kıs
+Bigger	Büyüt
+Smaller	Küçült
+Normal size	Normal boyut
+Time elapsed / remaining	Geçen / kalan süre

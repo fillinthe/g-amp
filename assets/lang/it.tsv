@@ -403,3 +403,24 @@ ListenBrainz didn't accept that token.	ListenBrainz non ha accettato quel token.
 Sign in to Last.fm again.	Accedi di nuovo a Last.fm.
 Approve Gamp on the Last.fm page first, then try again.	Autorizza prima Gamp nella pagina di Last.fm, poi riprova.
 Last.fm isn't available in this build of Gamp.	Last.fm non è disponibile in questa versione di Gamp.
+Windows	Finestre
+None	Nessuno
+Find a command	Cerca un comando
+Reset all to defaults	Ripristina tutto
+Change	Cambia
+Clear	Rimuovi
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	Fai clic su Cambia, poi premi i nuovi tasti (Esc annulla). I tasti multimediali di tastiera e cuffie funzionano sempre.
+{}: press the new keys…	{}: premi i nuovi tasti…
+{} is used by {}.	{} è già usato da {}.
+Use it here instead	Usalo qui
+{} belongs to the system. Try another.	{} è riservato al sistema. Provane un altro.
+Keyboard shortcuts	Scorciatoie da tastiera
+Keyboard shortcuts…	Scorciatoie da tastiera…
+Play / Pause	Riproduci / Pausa
+Fade out and stop	Dissolvenza e stop
+Volume up	Alza il volume
+Volume down	Abbassa il volume
+Bigger	Più grande
+Smaller	Più piccolo
+Normal size	Dimensione normale
+Time elapsed / remaining	Tempo trascorso / rimanente
